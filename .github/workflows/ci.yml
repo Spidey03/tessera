@@ -25,15 +25,3 @@ jobs:
 
       - name: Check version copies
         run: scripts/check_version.sh
-
-  python:
-    name: Python tests (prototype)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install pytest
-        run: python3 -m pip install pytest --quiet
-
-      - name: Run Python tests
-        run: python3 -m pytest tests/ -q

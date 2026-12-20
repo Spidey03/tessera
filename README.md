@@ -1,7 +1,6 @@
 # Tessera
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
-![Python 3.9+](https://img.shields.io/badge/python-3.9+-3776AB?logo=python)
 ![Swift 6.0+](https://img.shields.io/badge/swift-6.0+-F05138?logo=swift)
 ![macOS 14.0+](https://img.shields.io/badge/macOS-14.0+-000000?logo=apple)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/Spidey03/tessera/pulls)
@@ -18,7 +17,7 @@
 
 **Keyboard-Driven Focus** — Navigate windows with vector math, not tab order. Focus left, right, up, or down relative to your current position in the BSP tree. Every movement is deterministic and instant.
 
-**Pure Math at the Core** — The layout engine is an OS-agnostic BSP tree. Split, remove, and balance leaves with simple arithmetic. The same logic runs in the Python prototype and the production Swift build.
+**Pure Math at the Core** — The layout engine is an OS-agnostic BSP tree. Split, remove, and balance leaves with simple arithmetic.
 
 ---
 
@@ -28,7 +27,7 @@ Tessera separates the "what" from the "how".
 
 | Layer | Role | Description |
 |-------|------|-------------|
-| **Brain** | Layout Engine | Pure BSP tree math. Zero OS dependencies. Prototyped in Python, ported to Swift as `TesseraKit`. Calculates split positions, focus paths, and gap insets. |
+| **Brain** | Layout Engine | Pure BSP tree math. Zero OS dependencies. Implemented in Swift as `TesseraKit/Core`. Calculates split positions, focus paths, and gap insets. |
 | **Body** | macOS Bridge | Accessibility API (AXUIElement) calls. Enumerates windows, sets positions and sizes, subscribes to window-create notifications. Lives in `TesseraSystem` and `TesseraDaemon`. |
 
 This split means the entire tiling algorithm can be unit-tested without a display server. The Body is a thin translation layer — convert pure `Rect` values to `CGRect`, hand them to AX, done.
@@ -55,34 +54,11 @@ This split means the entire tiling algorithm can be unit-tested without a displa
 > instructions, see **[docs/user-guide.md](docs/user-guide.md)**. This section
 > is the developer-oriented quick start.
 
-**Phase 1 — Python Prototype**
+**Run the Swift daemon from source**
 
 ```bash
 git clone https://github.com/Spidey03/tessera.git
-cd tessera
-
-python3 -m venv venv
-source venv/bin/activate
-pip install -e .
-
-# Run the BSP layout simulation
-python3 -c "
-from tessera.core.workspace import Workspace
-from tessera.core.rect import Rect
-
-ws = Workspace(Rect(0, 0, 1920, 1080))
-ws.add_window('A')
-ws.add_window('B')
-ws.add_window('C')
-for w, r in ws.get_layout():
-    print(f'{w.id}: {r}')
-"
-```
-
-**Phase 2+ — Swift Daemon (current)**
-
-```bash
-cd TesseraKit
+cd tessera/TesseraKit
 swift run TesseraDaemon
 ```
 
@@ -286,13 +262,6 @@ cd TesseraKit
 swift run TesseraTests
 ```
 
-### Python Tests (prototype)
-
-```bash
-source venv/bin/activate
-pytest tests/
-```
-
 ### Debug Window Discovery
 
 ```bash
@@ -306,13 +275,6 @@ swift run WindowDiscover
 
 ```
 tessera/
-├── tessera/                    # Python BSP prototype
-│   └── core/
-│       ├── rect.py
-│       ├── window.py
-│       ├── workspace.py
-│       └── split_type.py
-├── tests/                      # Python prototype tests
 ├── scripts/                  # LaunchAgent install/uninstall (daemon + menu bar app)
 ├── TesseraKit/               # Swift production code
 │   ├── Package.swift
@@ -330,7 +292,7 @@ tessera/
 
 ## Roadmap
 
-**Phase 1** ✅ — Core BSP layout engine (Python prototype + Swift port)
+**Phase 1** ✅ — Core BSP layout engine (Swift)
 - [x] Rect split/gap arithmetic
 - [x] BSP tree (add, remove, find largest leaf)
 - [x] Geometry-based split direction
@@ -364,9 +326,9 @@ tessera/
 
 PRs are welcome. The project is small and the architecture is deliberately simple.
 
-- Brain changes (BSP math) go in `TesseraKit/Core/` and `tessera/core/`.
+- Brain changes (BSP math) go in `TesseraKit/Sources/TesseraKit/Core/`.
 - Body changes (macOS) go in `TesseraSystem/` or `TesseraDaemon/`.
-- Test coverage must be maintained. Run `swift run TesseraTests` (Swift) and `pytest` (Python) before opening a PR.
+- Test coverage must be maintained. Run `swift run --package-path TesseraKit TesseraTests` before opening a PR.
 
 For bugs or feature requests, open an issue at [github.com/Spidey03/tessera/issues](https://github.com/Spidey03/tessera/issues).
 

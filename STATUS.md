@@ -45,7 +45,6 @@
 
 ### Testing
 - Swift tests (TesseraTests): BSP tree ops, spatial focus, split toggle, split-state capture/apply (ratio + orientation, surviving-pair stability, restart faithfulness), layout presets, hotkey model (defaults, flag normalization, override merge/freeing, combo display), keybinding matching, ScreenManager rect/wallpaper logic, slot-preserving order, subrole filtering, LayoutState round-trip/legacy decode, float-rect persistence, update model (version compare, appcast parse/decision)
-- Python prototype tests (`tests/test_workspace.py`)
 
 ## What's Left
 
