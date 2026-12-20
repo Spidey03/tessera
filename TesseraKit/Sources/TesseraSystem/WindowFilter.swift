@@ -29,4 +29,20 @@ public enum WindowFilter {
         guard !isExcludedSubrole(subrole, excluded: excludedSubroles) else { return false }
         return size.width > 0 && size.height > 0
     }
+
+    /// True when the window server lists `windowNumber` as on screen. Unknown
+    /// counts as on screen: a missing window number or a failed query must not
+    /// stop Tessera from tiling.
+    public static func isOnScreen(windowNumber: CGWindowID?, onScreenIDs: Set<CGWindowID>?) -> Bool {
+        guard let windowNumber, let onScreenIDs else { return true }
+        return onScreenIDs.contains(windowNumber)
+    }
+
+    /// Whether a window belongs in the current layout as far as Spaces go. A
+    /// native fullscreen window owns its own Space and must not be resized; a
+    /// window that is not on screen (another Space, or a hidden app) would
+    /// leave an empty tile.
+    public static func isOnCurrentSpace(isFullScreen: Bool, isOnScreen: Bool) -> Bool {
+        !isFullScreen && isOnScreen
+    }
 }

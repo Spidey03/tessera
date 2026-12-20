@@ -1028,6 +1028,42 @@ func testAppTilingRuleDecodesFromConfigDict() throws {
     try assertEqual(rules["com.apple.Notes"]?.excludesFromLayout, false)
 }
 
+// MARK: - WindowFilter (Spaces and native fullscreen)
+
+func testWindowFilterOnScreenWhenListed() throws {
+    try assertEqual(WindowFilter.isOnScreen(windowNumber: 7, onScreenIDs: [3, 7]), true)
+}
+
+func testWindowFilterOffScreenWhenNotListed() throws {
+    // A window on another Space, or of a hidden app, is absent from the list.
+    try assertEqual(WindowFilter.isOnScreen(windowNumber: 9, onScreenIDs: [3, 7]), false)
+}
+
+func testWindowFilterOnScreenWhenUnknown() throws {
+    // A failed query or a missing window number must not stop tiling.
+    try assertEqual(WindowFilter.isOnScreen(windowNumber: nil, onScreenIDs: [3]), true)
+    try assertEqual(WindowFilter.isOnScreen(windowNumber: 9, onScreenIDs: nil), true)
+}
+
+func testWindowFilterExcludesNativeFullscreen() throws {
+    try assertEqual(WindowFilter.isOnCurrentSpace(isFullScreen: true, isOnScreen: true), false)
+}
+
+func testWindowFilterExcludesOffScreenWindow() throws {
+    try assertEqual(WindowFilter.isOnCurrentSpace(isFullScreen: false, isOnScreen: false), false)
+}
+
+func testWindowFilterKeepsVisibleWindow() throws {
+    try assertEqual(WindowFilter.isOnCurrentSpace(isFullScreen: false, isOnScreen: true), true)
+}
+
+func testMacWindowDefaultsToVisibleNonFullscreen() throws {
+    // Existing callers that do not pass the new fields keep today's behavior.
+    let win = identityWindow(title: "t", windowNumber: 1)
+    try assertEqual(win.isFullScreen, false)
+    try assertEqual(win.isOnScreen, true)
+}
+
 // MARK: - WindowFilter (role/subrole classification)
 
 func testWindowFilterStandardWindowPasses() throws {
@@ -2045,6 +2081,13 @@ let tests: [(String, () throws -> Void)] = [
     ("WindowFilter rejects nil role", testWindowFilterRejectsNilRole),
     ("WindowFilter nil subrole accepted", testWindowFilterNilSubroleAccepted),
     ("WindowFilter rejects each default excluded subrole", testWindowFilterRejectsEachDefaultExcludedSubrole),
+    ("WindowFilter: listed window is on screen", testWindowFilterOnScreenWhenListed),
+    ("WindowFilter: unlisted window is off screen", testWindowFilterOffScreenWhenNotListed),
+    ("WindowFilter: unknown on-screen state counts as on screen", testWindowFilterOnScreenWhenUnknown),
+    ("WindowFilter excludes native fullscreen windows", testWindowFilterExcludesNativeFullscreen),
+    ("WindowFilter excludes off-screen windows", testWindowFilterExcludesOffScreenWindow),
+    ("WindowFilter keeps visible windows", testWindowFilterKeepsVisibleWindow),
+    ("MacWindow defaults to visible, not fullscreen", testMacWindowDefaultsToVisibleNonFullscreen),
     ("WindowFilter config override replaces defaults", testWindowFilterConfigOverrideReplacesDefaults),
     ("WindowFilter empty override tiles everything standard", testWindowFilterEmptyOverrideTilesEverythingStandard),
     ("WindowFilter rejects zero size", testWindowFilterRejectsZeroSize),

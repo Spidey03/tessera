@@ -11,7 +11,21 @@ public struct WindowDiscovery {
     public static func allWindows() -> [MacWindow] {
         let apps = runningApps()
         let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        return apps.flatMap { windows(of: $0, frontmostPID: frontmostPID) }
+        let onScreenIDs = onScreenWindowNumbers()
+        return apps.flatMap { windows(of: $0, frontmostPID: frontmostPID, onScreenIDs: onScreenIDs) }
+    }
+
+    /// Window numbers the window server currently shows: windows on the active
+    /// Space of each display. Windows on other Spaces and windows of hidden apps
+    /// are absent. Reading window numbers needs no Screen Recording permission.
+    /// Nil when the query fails, meaning "unknown".
+    public static func onScreenWindowNumbers() -> Set<CGWindowID>? {
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                    kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        let ids = info.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
+        return ids.isEmpty ? nil : Set(ids)
     }
 
     public static func runningApps() -> [NSRunningApplication] {
@@ -21,7 +35,8 @@ public struct WindowDiscovery {
             .sorted { ($0.localizedName ?? "") < ($1.localizedName ?? "") }
     }
 
-    public static func windows(of app: NSRunningApplication, frontmostPID: pid_t? = nil) -> [MacWindow] {
+    public static func windows(of app: NSRunningApplication, frontmostPID: pid_t? = nil,
+                               onScreenIDs: Set<CGWindowID>? = nil) -> [MacWindow] {
         let appElement = AXUIElementCreateApplication(app.processIdentifier)
         guard let windowList: [AXUIElement] = getAttr(element: appElement, key: kAXWindowsAttribute) else {
             return []
@@ -34,7 +49,10 @@ public struct WindowDiscovery {
             let role: String? = getAttr(element: win, key: kAXRoleAttribute)
             let subrole: String? = getAttr(element: win, key: kAXSubroleAttribute)
             let minimized: Bool = getAttr(element: win, key: kAXMinimizedAttribute) ?? true
+            let fullScreen: Bool = getAttr(element: win, key: "AXFullScreen") ?? false
             let isFocused: Bool = focusedWindow.map { CFEqual(win, $0) } ?? false
+
+            let number = windowNumber(of: win)
 
             guard let position = getPosition(element: win),
                   let size = getSize(element: win) else {
@@ -61,7 +79,9 @@ public struct WindowDiscovery {
                 isFocused: isFocused,
                 isGloballyFocused: isGloballyFocused,
                 isMinimized: minimized,
-                windowNumber: windowNumber(of: win)
+                windowNumber: number,
+                isFullScreen: fullScreen,
+                isOnScreen: WindowFilter.isOnScreen(windowNumber: number, onScreenIDs: onScreenIDs)
             )
         }
         .filter { !$0.isMinimized }

@@ -17,11 +17,17 @@ public struct MacWindow {
     /// `CGWindowID` of the window (via `_AXUIElementGetWindow`). Unique per window
     /// and independent of its title. Nil if the lookup failed.
     public var windowNumber: CGWindowID? = nil
+    /// True for a window in native macOS fullscreen (`AXFullScreen`). Such a
+    /// window owns its own Space; Tessera never moves or resizes it.
+    public var isFullScreen: Bool = false
+    /// False when the window server reports the window as not on screen: it is
+    /// on another Space, or its app is hidden. True when unknown.
+    public var isOnScreen: Bool = true
 
     public init(windowRef: AXUIElement, appPID: pid_t, appName: String, bundleID: String?,
                 title: String, role: String?, subrole: String?, position: CGPoint, size: CGSize,
                 isFocused: Bool, isGloballyFocused: Bool, isMinimized: Bool,
-                windowNumber: CGWindowID? = nil) {
+                windowNumber: CGWindowID? = nil, isFullScreen: Bool = false, isOnScreen: Bool = true) {
         self.windowRef = windowRef
         self.appPID = appPID
         self.appName = appName
@@ -35,6 +41,8 @@ public struct MacWindow {
         self.isGloballyFocused = isGloballyFocused
         self.isMinimized = isMinimized
         self.windowNumber = windowNumber
+        self.isFullScreen = isFullScreen
+        self.isOnScreen = isOnScreen
     }
 
     public var frame: CGRect {
