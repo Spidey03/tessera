@@ -310,6 +310,30 @@ hand-edit it.)
 All are remappable in **Settings…** → Hotkeys (click a combo and press the new
 keys, or Reset). Overrides are stored under `"hotkeys"` in `config.json`.
 
+### Spaces and fullscreen apps
+
+Tessera tiles only the windows on the Space you are looking at, on each display.
+
+- **Switching Spaces.** Windows on other Spaces are left alone. When you
+  switch to a Space, Tessera tiles the windows shown there.
+- **Native fullscreen apps** (the green button, or `⌃⌘F`). The fullscreen
+  window gets its own Space and Tessera never moves or resizes it. When you
+  leave fullscreen, the window comes back to its normal Space and Tessera
+  tiles it again.
+- **Hidden apps** (`⌘H`). Their windows leave the layout and the others take
+  the space. Unhiding the app tiles its windows again.
+- **`⌘⌥F` is not native fullscreen.** It makes the focused window fill its
+  display on the current Space. The window stays on the same Space.
+
+Limitations:
+
+- Split sizes and window order are saved per display, not per Space. After you
+  switch Spaces and come back, custom split sizes on that display reset to
+  50/50.
+- Tessera does not move windows between Spaces. Use Mission Control for that.
+- Supported only with **Displays have separate Spaces** turned on (the macOS
+  default), in System Settings → Desktop & Dock.
+
 ---
 
 ## Troubleshooting

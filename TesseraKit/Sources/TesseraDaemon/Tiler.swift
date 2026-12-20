@@ -189,6 +189,15 @@ struct Tiler {
         return allWindows.filter { w in
             guard !w.isMinimized else { return false }
 
+            // Native fullscreen windows, windows on other Spaces and windows of
+            // hidden apps stay out of the layout.
+            guard WindowFilter.isOnCurrentSpace(isFullScreen: w.isFullScreen, isOnScreen: w.isOnScreen) else {
+                if w.isFullScreen {
+                    print("[tiler] excluding \(w.appName): \"\(w.title)\" — native fullscreen")
+                }
+                return false
+            }
+
             // Role/subrole/size classification (standard AXWindow, non-excluded subrole, non-zero size)
             guard WindowFilter.isTileable(role: w.role, subrole: w.subrole, size: w.size, excludedSubroles: excludedSubroles) else {
                 if let sr = w.subrole, WindowFilter.isExcludedSubrole(sr, excluded: excludedSubroles) {

@@ -7,6 +7,13 @@ public final class WindowObserver {
     private let debounceInterval: TimeInterval
     private let dragDebounceInterval: TimeInterval
     private var debounceWorkItem: DispatchWorkItem?
+    private var settleWorkItem: DispatchWorkItem?
+
+    /// A new window may not be on screen yet when its creation notification
+    /// arrives, and the tiler skips windows that are not on screen. Check again
+    /// once it has had time to appear. The daemon skips the re-tile when
+    /// nothing changed.
+    private let windowSettleDelay: TimeInterval = 0.5
 
     /// Callback fired when a debounced window change notification arrives.
     public var onChange: (() -> Void)?
@@ -44,6 +51,13 @@ public final class WindowObserver {
                        name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         nc.addObserver(self, selector: #selector(appTerminated(_:)),
                        name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+        // Switching Spaces, or hiding/unhiding an app, changes which windows are
+        // on screen without any per-window AX notification.
+        for name in [NSWorkspace.activeSpaceDidChangeNotification,
+                     NSWorkspace.didHideApplicationNotification,
+                     NSWorkspace.didUnhideApplicationNotification] {
+            nc.addObserver(self, selector: #selector(visibilityChanged(_:)), name: name, object: nil)
+        }
 
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged(_:)),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -60,6 +74,8 @@ public final class WindowObserver {
         observers.removeAll()
         debounceWorkItem?.cancel()
         debounceWorkItem = nil
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
     }
 
     // MARK: - App lifecycle
@@ -77,6 +93,12 @@ public final class WindowObserver {
             let source = AXObserverGetRunLoopSource(observer)
             CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .defaultMode)
         }
+    }
+
+    @objc private func visibilityChanged(_ note: Notification) {
+        guard !isSuppressed else { return }
+        print("[observer] \(note.name.rawValue)")
+        scheduleChange(after: debounceInterval)
     }
 
     @objc private func screensChanged(_ note: Notification) {
@@ -160,6 +182,21 @@ public final class WindowObserver {
         let interval: TimeInterval = (name == kAXMovedNotification || name == kAXResizedNotification)
             ? dragDebounceInterval : debounceInterval
 
+        scheduleChange(after: interval)
+
+        if name == kAXWindowCreatedNotification {
+            settleWorkItem?.cancel()
+            let settle = DispatchWorkItem { [weak self] in
+                guard let self, !self.isSuppressed else { return }
+                print("[observer] new-window settle check — calling onChange")
+                self.onChange?()
+            }
+            settleWorkItem = settle
+            DispatchQueue.main.asyncAfter(deadline: .now() + windowSettleDelay, execute: settle)
+        }
+    }
+
+    private func scheduleChange(after interval: TimeInterval) {
         debounceWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
             guard let self else { return }

@@ -32,6 +32,7 @@
 - **AX role/subrole filtering**: `Tiler.filterWindows` keeps only `AXWindow` role and excludes non-standard subroles (dialog, sheet, floating, status, help, popover); the excluded set is config-overridable via `excludedSubroles` in `config.json`; zero-size windows are skipped
 - **Animations**: easeOutQuad slide animation with configurable steps/duration; skip no-op auto-tiles via tileable-window fingerprints
 - **Fullscreen toggle** (`⌘⌥F`): resizes focused window to fill its display; exiting restores its tile position
+- **Spaces and native fullscreen**: only windows on screen are tiled (window-server on-screen list), so windows on other Spaces and of hidden apps leave no empty tiles; native fullscreen windows (`AXFullScreen`) are never resized. Switching Spaces and hiding/unhiding apps trigger a re-tile; a new window gets a second check 0.5s after creation in case it was not on screen yet. Split sizes are per display, not per Space.
 
 ### Menu bar companion (TesseraMenu)
 - **DistributedNotificationCenter IPC**: daemon listens on `TesseraDaemonCommand` (tile, focus*, remove, fullscreen, toggleSplit, reload, quit); posts `TesseraDaemonDidStart`/`DidQuit` and writes a PID file so the menu app detects liveness even if it launched after the daemon
