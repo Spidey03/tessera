@@ -193,11 +193,13 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds the releas
    curl -Ls "https://github.com/Spidey03/tessera/releases/download/v$VERSION/tessera-$VERSION.tar.gz" | shasum -a 256
    ```
    The workflow runs `scripts/build_release.sh`. Without Developer ID or notary credentials it produces an **unsigned** build and prints warnings; see its header for the `TESSERA_*` variables.
-4. Set that `sha256` in `Formula/tessera.rb` (keep the release-asset `url`), commit, and push:
+4. Set that `sha256` in `Formula/tessera.rb` (keep the release-asset `url`) and the DMG's in `Casks/tessera.rb`, commit, and push. Homebrew installs fail from step 1 until this is done:
    ```bash
    VERSION="$(tr -d '[:space:]' < VERSION)"
    SHA="$(curl -Ls "https://github.com/Spidey03/tessera/releases/download/v$VERSION/tessera-$VERSION.tar.gz" | shasum -a 256 | awk '{print $1}')"
    sed -i '' "s|^  sha256 .*|  sha256 \"$SHA\"|" Formula/tessera.rb
+   DMG_SHA="$(curl -Ls "https://github.com/Spidey03/tessera/releases/download/v$VERSION/tessera-$VERSION.dmg" | shasum -a 256 | awk '{print $1}')"
+   sed -i '' "s|^  sha256 .*|  sha256 \"$DMG_SHA\"|" Casks/tessera.rb
    ```
 5. Reinstall via the tap to confirm the released artifact builds and runs:
    ```bash

@@ -3,7 +3,7 @@ import TesseraKit
 
 /// Release version. Must match the root `VERSION` file; `scripts/check_version.sh`
 /// fails CI if it drifts. Swift cannot read VERSION at compile time, so this is a checked copy.
-let version = "0.4.0"
+let version = "0.4.1"
 
 setbuf(stdout, nil)
 setbuf(stderr, nil)
