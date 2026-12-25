@@ -24,21 +24,23 @@ if CommandLine.arguments.contains("--help") {
       --help      Show this help and exit.
 
     Hotkeys (default, configurable via ~/.config/tessera/config.json):
-      ⌘⌥⏎          Tile all windows
-      ⌘⌥H / ⌘⌥K    Focus left / previous
-      ⌘⌥J / ⌘⌥L    Focus right / next
-      ⌘⌥W          Remove focused window
-      ⌘⌥F          Fullscreen toggle
-      ⌘⌥Space      Toggle split direction
-      ⌘⌥[ / ⌘⌥]    Shrink / grow focused split
-      ⌘⌥.          Cycle layout on the focused display
-      ⌘⌥⇧Q         Quit daemon
+    \(HotkeyBindings.canonicalActions.map { action in
+          "  " + HotkeyBindings.activeCombos(HotkeyBindings.defaults, action: action).joined(separator: " / ") + "  " + action
+      }.joined(separator: "\n"))
 
-    Per-display layout modes persist across restarts in
+    Layout modes, window order and split sizes persist across restarts in
     ~/.config/tessera/state.json.
     """)
     exit(0)
 }
+
+if let unknown = CommandLine.arguments.dropFirst().first {
+    // Without this, a mistyped command would start a second daemon.
+    fputs("Unknown argument '\(unknown)'. See --help.\n", stderr)
+    exit(2)
+}
+
+DaemonLog.secure()
 
 print("""
 ╔══════════════════════════════════════════╗
@@ -53,5 +55,5 @@ if !layoutState.displayModes.isEmpty {
     print("[state] restored \(layoutState.displayModes.count) per-display layout override(s) from \(ConfigLoader.statePath.path)")
 }
 let tiler = Tiler(config: loaded.tesseraConfig, layoutState: layoutState)
-let daemon = Daemon(tiler: tiler, bindings: loaded.bindings)
+let daemon = Daemon(tiler: tiler, hotkeys: loaded.hotkeys)
 daemon.run()

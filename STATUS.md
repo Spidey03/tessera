@@ -6,7 +6,7 @@
 - **BSP tree** with `addWindow` (splits largest leaf), `removeWindow` (collapses parent), `getLayout` (in-order leaves)
 - **Geometry-based split direction**: split the longer dimension of the target leaf (wider → vertical, taller → horizontal). Removed global V/H alternation.
 - **Split direction toggle** (`⌘⌥Space`): flips the focused window's parent split and reflows its subtree.
-- **Split weight resize** (`⌘⌥[` / `⌘⌥]`): nudges the focused bsp split's ratio (positive = grows the focused window) within `splitMinRatio`…`splitMaxRatio`; step `splitResizeStep`. Split weights **and orientation** are captured per split pair (leftmost/rightmost window-number identity) and survive window add/remove, split toggles, and full re-tiles within a daemon session. Restoring them after a daemon restart (read path for `state.json`) is not yet wired. Splits that disappear on a rebuild fall back to default 50/50 + geometry-derived orientation; surviving pairs keep their weights.
+- **Split weight resize** (`⌘⌥[` / `⌘⌥]`): nudges the focused bsp split's ratio (positive = grows the focused window) within `splitMinRatio`…`splitMaxRatio`; step `splitResizeStep`. Split weights **and orientation** are captured per split pair (leftmost/rightmost window-number identity) and survive window add/remove, split toggles and full re-tiles. Window order and split states are saved to `state.json` by title and restored on the first tile after a daemon restart. Splits that disappear on a rebuild fall back to default 50/50 + geometry-derived orientation; surviving pairs keep their weights.
 - **Float position persistence**: floating windows' absolute frames and target display are stored per `"appName|title"` in `state.json`, and restored (instead of screen-centered) when the window is still visible on a live display at the next daemon launch; windows that left a display fall back to centering.
 - **Layout presets** (`layoutMode`: `bsp` | `masterStack` | `columns`): master-stack gives the first window a `masterRatio` pane with the rest as rows; columns are equal-width. Modes are **independent per display** — `⌘⌥.` / menu **Cycle Layout** / IPC `cycleLayout` / `setLayout:<mode>` act on the focused display only — and each display's override persists to `~/.config/tessera/state.json` across restarts and reloads (pruned when a monitor unplugs).
 - **Gap system**: `gapSize/2` inset from each tile edge, `outerGap` inset from screen edges, configurable via config file
@@ -24,7 +24,7 @@
 - **CGEventTap** captures keyDown events; matched bindings dispatched via `CFRunLoopPerformBlock`
 - **Per-display BSP workspaces**: each display gets its own stateful `Workspace` + `WindowMapper`; windows are grouped to their containing display and tiled there
 - **WindowMapper**: bridges pure `Window` ↔ `MacWindow`; `applyLayout`/`computeLayout` apply BSP rects and detect overflow; sorts by (y, x, appName, title) for deterministic BSP
-- **Vim-style hotkeys**: H/K = focus left/previous, J/L = focus right/next; arrows cycle; remove (⌘⌥W); fullscreen (⌘⌥F); toggle split (⌘⌥Space); resize split (⌘⌥[ / ⌘⌥]); cycle layout on focused display (⌘⌥.); quit (⌘⌥⇧Q)
+- **Vim-style hotkeys**: H/K = focus left/previous, J/L = focus right/next; arrows cycle; remove (⌘⌥W); toggle float (⌘⌥⇧F); fullscreen (⌘⌥F); toggle split (⌘⌥Space); resize split (⌘⌥[ / ⌘⌥]); cycle layout on focused display (⌘⌥.); quit (⌘⌥⇧Q)
 - **Coordinate fix**: per-display rect conversion in top-left coordinates matching AX — eliminates menu-bar induced overlap in horizontal splits
 - **`floatingApps` config** (`floatingAppIDs: [String]`): floating apps stay out of the BSP tree and are screen-centered; legacy key auto-migrated into `appRules` as `.float`
 - **Per-app tiling rules** (`appRules` config, `AppTilingRule`): `normal` (tiled), `float` (out of BSP, keeps position), `ignore` (completely untouched/invisible to tiler), `sticky` (tiled but keeps its tile slot across re-tiles via order-preserving rebuild)
@@ -33,6 +33,9 @@
 - **Animations**: easeOutQuad slide animation with configurable steps/duration; skip no-op auto-tiles via tileable-window fingerprints
 - **Fullscreen toggle** (`⌘⌥F`): resizes focused window to fill its display; exiting restores its tile position
 - **Spaces and native fullscreen**: only windows on screen are tiled (window-server on-screen list), so windows on other Spaces and of hidden apps leave no empty tiles; native fullscreen windows (`AXFullScreen`) are never resized. Switching Spaces and hiding/unhiding apps trigger a re-tile; a new window gets a second check 0.5s after creation in case it was not on screen yet. Split sizes are per display, not per Space.
+
+- **Per-window float**: `⌘⌥⇧F` / `⌘⌥W` float one window for the session (`Tiler.floatOverrides`). Auto-floated windows are remembered (`Tiler.autoFloated`) and not retried on every pass, which used to re-tile forever; re-tiles started by the cooldown check are capped at 3 in a row
+- **Log privacy**: key events are never logged; `daemon.log` is mode 0600 and emptied at startup past 5 MB
 
 ### Menu bar companion (TesseraMenu)
 - **DistributedNotificationCenter IPC**: daemon listens on `TesseraDaemonCommand` (tile, focus*, remove, fullscreen, toggleSplit, reload, quit); posts `TesseraDaemonDidStart`/`DidQuit` and writes a PID file so the menu app detects liveness even if it launched after the daemon

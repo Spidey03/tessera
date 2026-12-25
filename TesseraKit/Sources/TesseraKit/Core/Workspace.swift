@@ -385,147 +385,74 @@ public final class Workspace: @unchecked Sendable {
     }
 
     @discardableResult
-    public func focusLeft() -> Bool {
-        let windows = getLayout()
-        guard let currentID = focusedWindowID,
-              let current = windows.first(where: { $0.0.id == currentID }) else { return false }
-
-        let cur = current.1
-        let cx = cur.x + cur.width / 2
-
-        var best: (Window, Rect)? = nil
-        var bestDist: Double = .greatestFiniteMagnitude
-        var bestOverlap: Double = 0
-
-        for (w, r) in windows {
-            guard w.id != currentID else { continue }
-            let rightEdge = r.x + r.width
-            guard rightEdge <= cx else { continue }
-
-            let dist = cx - rightEdge
-            let overlap = max(0, min(cur.y + cur.height, r.y + r.height) - max(cur.y, r.y))
-            let hasOverlap = overlap > 0
-
-            if best == nil { best = (w, r); bestDist = dist; bestOverlap = overlap; continue }
-
-            let bestHadOverlap = bestOverlap > 0
-            guard !(!hasOverlap && bestHadOverlap) else { continue }
-            guard !(hasOverlap == bestHadOverlap && dist > bestDist) else { continue }
-            guard !(hasOverlap == bestHadOverlap && dist == bestDist && overlap <= bestOverlap) else { continue }
-
-            best = (w, r); bestDist = dist; bestOverlap = overlap
-        }
-
-        guard let target = best else { return false }
-        return focusWindow(id: target.0.id)
-    }
+    public func focusLeft() -> Bool { focus(.left) }
 
     @discardableResult
-    public func focusRight() -> Bool {
-        let windows = getLayout()
-        guard let currentID = focusedWindowID,
-              let current = windows.first(where: { $0.0.id == currentID }) else { return false }
-
-        let cur = current.1
-        let cx = cur.x + cur.width / 2
-
-        var best: (Window, Rect)? = nil
-        var bestDist: Double = .greatestFiniteMagnitude
-        var bestOverlap: Double = 0
-
-        for (w, r) in windows {
-            guard w.id != currentID else { continue }
-            let leftEdge = r.x
-            guard leftEdge >= cx else { continue }
-
-            let dist = leftEdge - cx
-            let overlap = max(0, min(cur.y + cur.height, r.y + r.height) - max(cur.y, r.y))
-            let hasOverlap = overlap > 0
-
-            if best == nil { best = (w, r); bestDist = dist; bestOverlap = overlap; continue }
-
-            let bestHadOverlap = bestOverlap > 0
-            guard !(!hasOverlap && bestHadOverlap) else { continue }
-            guard !(hasOverlap == bestHadOverlap && dist > bestDist) else { continue }
-            guard !(hasOverlap == bestHadOverlap && dist == bestDist && overlap <= bestOverlap) else { continue }
-
-            best = (w, r); bestDist = dist; bestOverlap = overlap
-        }
-
-        guard let target = best else { return false }
-        return focusWindow(id: target.0.id)
-    }
+    public func focusRight() -> Bool { focus(.right) }
 
     @discardableResult
-    public func focusUp() -> Bool {
-        let windows = getLayout()
-        guard let currentID = focusedWindowID,
-              let current = windows.first(where: { $0.0.id == currentID }) else { return false }
-
-        let cur = current.1
-        let cy = cur.y + cur.height / 2
-
-        var best: (Window, Rect)? = nil
-        var bestDist: Double = .greatestFiniteMagnitude
-        var bestOverlap: Double = 0
-
-        for (w, r) in windows {
-            guard w.id != currentID else { continue }
-            let bottomEdge = r.y + r.height
-            guard bottomEdge <= cy else { continue }
-
-            let dist = cy - bottomEdge
-            let overlap = max(0, min(cur.x + cur.width, r.x + r.width) - max(cur.x, r.x))
-            let hasOverlap = overlap > 0
-
-            if best == nil { best = (w, r); bestDist = dist; bestOverlap = overlap; continue }
-
-            let bestHadOverlap = bestOverlap > 0
-            guard !(!hasOverlap && bestHadOverlap) else { continue }
-            guard !(hasOverlap == bestHadOverlap && dist > bestDist) else { continue }
-            guard !(hasOverlap == bestHadOverlap && dist == bestDist && overlap <= bestOverlap) else { continue }
-
-            best = (w, r); bestDist = dist; bestOverlap = overlap
-        }
-
-        guard let target = best else { return false }
-        return focusWindow(id: target.0.id)
-    }
+    public func focusUp() -> Bool { focus(.up) }
 
     @discardableResult
-    public func focusDown() -> Bool {
-        let windows = getLayout()
+    public func focusDown() -> Bool { focus(.down) }
+
+    /// Move focus to the nearest window in `direction`. False at the edge.
+    @discardableResult
+    public func focus(_ direction: Direction) -> Bool {
         guard let currentID = focusedWindowID,
-              let current = windows.first(where: { $0.0.id == currentID }) else { return false }
+              let target = neighborID(of: currentID, direction: direction) else { return false }
+        return focusWindow(id: target)
+    }
 
-        let cur = current.1
-        let cy = cur.y + cur.height / 2
+    /// The nearest window in `direction` from the window `id`, or nil at the
+    /// edge of the layout.
+    ///
+    /// A candidate lies wholly past the current window's centre line. Windows
+    /// that overlap it on the other axis win over ones that do not; then the
+    /// closest wins, then the one with the larger overlap.
+    public func neighborID(of id: String, direction: Direction) -> String? {
+        let windows = getLayout()
+        guard let cur = windows.first(where: { $0.0.id == id })?.1 else { return nil }
 
-        var best: (Window, Rect)? = nil
-        var bestDist: Double = .greatestFiniteMagnitude
-        var bestOverlap: Double = 0
+        var best: (id: String, distance: Double, overlap: Double)?
+        for (window, r) in windows where window.id != id {
+            let distance: Double
+            switch direction {
+            case .left: distance = (cur.x + cur.width / 2) - (r.x + r.width)
+            case .right: distance = r.x - (cur.x + cur.width / 2)
+            case .up: distance = (cur.y + cur.height / 2) - (r.y + r.height)
+            case .down: distance = r.y - (cur.y + cur.height / 2)
+            }
+            guard distance >= 0 else { continue }
 
-        for (w, r) in windows {
-            guard w.id != currentID else { continue }
-            let topEdge = r.y
-            guard topEdge >= cy else { continue }
+            let overlap: Double
+            switch direction {
+            case .left, .right:
+                overlap = max(0, min(cur.y + cur.height, r.y + r.height) - max(cur.y, r.y))
+            case .up, .down:
+                overlap = max(0, min(cur.x + cur.width, r.x + r.width) - max(cur.x, r.x))
+            }
 
-            let dist = topEdge - cy
-            let overlap = max(0, min(cur.x + cur.width, r.x + r.width) - max(cur.x, r.x))
-            let hasOverlap = overlap > 0
-
-            if best == nil { best = (w, r); bestDist = dist; bestOverlap = overlap; continue }
-
-            let bestHadOverlap = bestOverlap > 0
-            guard !(!hasOverlap && bestHadOverlap) else { continue }
-            guard !(hasOverlap == bestHadOverlap && dist > bestDist) else { continue }
-            guard !(hasOverlap == bestHadOverlap && dist == bestDist && overlap <= bestOverlap) else { continue }
-
-            best = (w, r); bestDist = dist; bestOverlap = overlap
+            guard let current = best else {
+                best = (window.id, distance, overlap)
+                continue
+            }
+            let isBetter: Bool
+            if (overlap > 0) != (current.overlap > 0) {
+                isBetter = overlap > 0
+            } else if distance != current.distance {
+                isBetter = distance < current.distance
+            } else {
+                isBetter = overlap > current.overlap
+            }
+            if isBetter { best = (window.id, distance, overlap) }
         }
+        return best?.id
+    }
 
-        guard let target = best else { return false }
-        return focusWindow(id: target.0.id)
+    /// Whether the window `id` is in this tree.
+    public func contains(id: String) -> Bool {
+        containsWindowID(root, windowId: id)
     }
 
     // MARK: - Internal

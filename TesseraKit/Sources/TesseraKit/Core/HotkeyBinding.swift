@@ -42,7 +42,8 @@ public enum HotkeyBindings {
     public static let canonicalActions: [String] = [
         "tile", "focusLeft", "focusRight", "focusUp", "focusDown",
         "cycleNext", "cyclePrev", "remove", "fullscreen",
-        "toggleSplit", "resizeShrink", "resizeGrow", "cycleLayout", "quit",
+        "toggleSplit", "resizeShrink", "resizeGrow", "cycleLayout",
+        "toggleFloat", "quit",
     ]
 
     /// Built-in bindings. Modifier aliases in `normalizedFlags` are already
@@ -63,6 +64,8 @@ public enum HotkeyBindings {
         HotkeyBinding(action: "resizeShrink", keyCode: 33, flags: ["cmd", "opt"]), // [
         HotkeyBinding(action: "resizeGrow", keyCode: 30, flags: ["cmd", "opt"]),  // ]
         HotkeyBinding(action: "cycleLayout", keyCode: 47, flags: ["cmd", "opt"]), // Period
+        HotkeyBinding(action: "toggleSplit", keyCode: 49, flags: ["cmd", "opt"]), // Space
+        HotkeyBinding(action: "toggleFloat", keyCode: 3, flags: ["cmd", "opt", "shift"]), // F
     ]
 
     /// The current action->default combo map (single binding per action;
@@ -76,11 +79,11 @@ public enum HotkeyBindings {
 
     /// Merge `overrides` (from config.json `"hotkeys"`) onto `defaults`.
     ///
-    /// Binds each override action to its combo. The claimed key is freed from
-    /// whoever else used it — so a new `cycleLayout` on ⌘⌥T stops `tile` on
-    /// that key if it was taken — but aliases already bound to the same action
+    /// Binds each override action to its combo. That exact combo (key plus
+    /// modifiers) is freed from whoever else used it; the same key under other
+    /// modifiers is a different hotkey and is left alone. Aliases already bound to the same action
     /// under *other* keys persist (e.g. overriding `focusLeft` keeps the K
-    /// alias). Overrides are processed in action order so a key shared by two
+    /// alias). Overrides are processed in action order so a combo shared by two
     /// overrides goes to the later one deterministically.
     public static func merge(defaults: [HotkeyBinding],
                              overrides: [String: HotkeySpec]?) -> [HotkeyBinding] {
@@ -91,7 +94,7 @@ public enum HotkeyBindings {
             // A combinator-free override would match every bare-key event and
             // swallow it globally; ignore it instead of honoring it.
             guard !flags.isEmpty else { continue }
-            result.removeAll { $0.keyCode == spec.keyCode }
+            result.removeAll { $0.keyCode == spec.keyCode && normalizedFlags($0.flags) == flags }
             result.append(HotkeyBinding(action: action, keyCode: spec.keyCode, flags: flags))
         }
         return result

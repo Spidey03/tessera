@@ -226,14 +226,17 @@ pushed, and `scripts/sign_release.sh` adds `appcast.json.sig` and publishes it.
 | `⌘⌥⏎` | Tile all windows |
 | `⌘⌥H` / `⌘⌥K` | Focus left / previous |
 | `⌘⌥J` / `⌘⌥L` | Focus right / next |
-| `⌘⌥W` | Remove focused window |
+| `⌘⌥I` / `⌘⌥M` | Focus up / down |
+| `⌘⌥↓` / `⌘⌥↑` | Focus next / previous window in layout order |
+| `⌘⌥⇧F` | Float the focused window, or tile it again |
+| `⌘⌥W` | Take the focused window out of the layout (`⌘⌥⇧F` puts it back) |
 | `⌘⌥F` | Toggle fullscreen |
 | `⌘⌥Space` | Toggle split direction (bsp mode) |
 | `⌘⌥[` / `⌘⌥]` | Shrink / grow the focused split (bsp mode) |
 | `⌘⌥.` | Cycle layout on the focused display: bsp → master-stack → columns |
 | `⌘⌥⇧Q` | Quit daemon |
 
-All hotkeys are remappable. The **Settings** window (menu bar icon → Settings, or `⌘,`) has a **Hotkeys** list: click a combo and press the new keys to change it, or Reset to restore the default. The same overrides live under `"hotkeys"` in `~/.config/tessera/config.json` (`{action: {keyCode, flags}}`). Overriding an action adds its combo and frees that key from whoever else used it; existing aliases of the same action (e.g. `focusLeft` answering to both ⌘⌥H and ⌘⌥K) stay active unless their key is claimed. Changes take effect on Save (daemon reloads live).
+All hotkeys are remappable. The **Settings** window (menu bar icon → Settings, or `⌘,`) has a **Hotkeys** list: click a combo and press the new keys to change it, or Reset to restore the default. The same overrides live under `"hotkeys"` in `~/.config/tessera/config.json` (`{action: {keyCode, flags}}`). Overriding an action adds its combo and frees that exact combo from whoever else used it; existing aliases of the same action (e.g. `focusLeft` answering to both ⌘⌥H and ⌘⌥K) stay active unless their combo is claimed. ⌘⌥⇧⌃ must match exactly, so the same key can have different actions with and without `⇧`. Changes take effect on Save (daemon reloads live).
 
 ### Layout Behavior
 
@@ -244,12 +247,12 @@ All hotkeys are remappable. The **Settings** window (menu bar icon → Settings,
   `⌘⌥.` cycles the **focused display**'s mode (menu **Cycle Layout** and IPC `cycleLayout` / `setLayout:<mode>` do the same). Modes are **independent per monitor**: an override only changes that display, the rest keep their own mode. Overrides persist across restarts/reloads in `~/.config/tessera/state.json` and clear for displays no longer connected.
 - **Split direction** is geometry-based: split the longer dimension of the target leaf (wider → vertical, taller → horizontal).
 - **Split weights**: `⌘⌥[` / `⌘⌥]` nudge the focused bsp split's ratio toward the focused window. Step and clamp range are configurable:
-  `splitResizeStep` (0.10), `splitMinRatio` (0.2), `splitMaxRatio` (0.8) in `config.json`. Weights (and split orientation) are remembered per split pair, and survive window add/remove, split-direction toggles, and full re-tiles (`⌘⌥⏎` / layout switch) within a daemon session. They are not yet restored after a daemon restart. Windows that appear later rejoin the re-shaped tree but surviving pairs keep their weights.
+  `splitResizeStep` (0.10), `splitMinRatio` (0.2), `splitMaxRatio` (0.8) in `config.json`. Weights (and split orientation) are remembered per split pair, and survive window add/remove, split-direction toggles, and full re-tiles (`⌘⌥⏎` / layout switch) and, together with window order, a daemon restart (matched by app and window title). Windows that appear later rejoin the re-shaped tree but surviving pairs keep their weights.
 - **Floating windows** stay where you put them: their absolute frame is remembered in `state.json` and restored on the daemon's next launch (a saved frame restores if it still fits on a connected display; otherwise the window falls back to screen-centered). Rule-based floaters that were open at shutdown for short stretches keep their positions.
 - **New window** splits the largest leaf by area for balanced tile sizes.
 - **Focus** stays on the existing window after a split (configurable via `~/.config/tessera/config.json`).
 - **Gaps**: 8px between windows, 4px outer margin (configurable).
-- **Auto-float**: a tiled window that extends more than `autoFloatOverflowThreshold` px (default `5`, range `0`–`500`) past the screen edge floats instead, and each float is logged with its overflow and threshold.
+- **Auto-float**: a tiled window that extends more than `autoFloatOverflowThreshold` px (default `5`, range `0`–`500`) past the screen edge floats instead, and each float is logged with its overflow and threshold. It stays floating until you tile with `⌘⌥⏎`, change the layout, or press `⌘⌥⇧F` on it.
 
 ---
 

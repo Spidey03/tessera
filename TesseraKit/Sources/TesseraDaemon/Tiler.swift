@@ -23,6 +23,15 @@ struct Tiler {
     /// change (see `Daemon.persistLayoutState`).
     var layoutState: LayoutState
 
+    /// Windows the user floated (true) or un-floated (false) this session, keyed
+    /// on `MacWindow.splitIdentity`. Wins over the app's rule.
+    var floatOverrides: [String: Bool] = [:]
+
+    /// Windows that turned out not to fit a tile, keyed on `splitIdentity`. They
+    /// stay out of the tree on later passes: retrying one resizes its neighbours
+    /// down and back up, and those resizes trigger the next pass, forever.
+    var autoFloated: Set<String> = []
+
     init(config: TesseraConfig, layoutState: LayoutState = LayoutState()) {
         self.config = config
         self.layoutState = layoutState
@@ -35,14 +44,16 @@ struct Tiler {
 
     /// Tiles every display's windows into its own BSP workspace.
     /// `previousOrderKeys` maps each display to the previous layout's window
-    /// keys (appName|title) in order, so existing windows keep their tile slots.
+    /// identities in order, so existing windows keep their tile slots.
     /// `previousSplitStates` maps each display to `Workspace.captureSplitState()` from the
-    /// tiled state, so split weights survive re-tiles (also re-populated from
-    /// disk on boot).
+    /// tiled state, so split weights survive re-tiles.
+    /// `identity` is the window identity both are keyed on: `splitIdentity`
+    /// between tiles, `stableID` when restoring from disk on boot.
     /// Returns a per-display result dictionary (empty when no windows).
     @discardableResult
     func tileAllWindows(previousOrderKeys: [CGDirectDisplayID: [String]] = [:],
-                        previousSplitStates: [CGDirectDisplayID: [String: SplitState]] = [:]) -> [CGDirectDisplayID: DisplayTileResult] {
+                        previousSplitStates: [CGDirectDisplayID: [String: SplitState]] = [:],
+                        identity: @escaping (MacWindow) -> String = { $0.splitIdentity }) -> [CGDirectDisplayID: DisplayTileResult] {
         let allWindows = WindowDiscovery.allWindows()
         let windows = filterWindows(allWindows)
 
@@ -85,7 +96,7 @@ struct Tiler {
             let orderedWindows = WindowOrdering.reorder(
                 displayWindows,
                 previousKeyOrder: previousOrderKeys[display.id] ?? [],
-                matchingKey: { "\($0.appName)|\($0.title)" },
+                matchingKey: identity,
                 sortNew: { a, b in
                     if a.position.y != b.position.y { return a.position.y < b.position.y }
                     if a.position.x != b.position.x { return a.position.x < b.position.x }
@@ -93,39 +104,33 @@ struct Tiler {
                 }
             )
             results[display.id] = tileDisplay(display, windows: orderedWindows,
-                                              splitStates: previousSplitStates[display.id] ?? [:])
+                                              splitStates: previousSplitStates[display.id] ?? [:],
+                                              identity: identity)
         }
         return results
     }
 
-    private func tileDisplay(_ display: DisplayInfo, windows: [MacWindow], splitStates: [String: SplitState] = [:]) -> DisplayTileResult {
+    private func tileDisplay(_ display: DisplayInfo, windows: [MacWindow], splitStates: [String: SplitState],
+                             identity: (MacWindow) -> String) -> DisplayTileResult {
         let screenRect = display.rect
         print("[tiler] screen \(display.name) rect: \(screenRect) — \(windows.count) windows")
 
-        // Separate ignore, float, and normal apps
-        let appRules = config.appRules
-        let ignoreIDs = Set(windows.filter {
-            guard let bid = $0.bundleID else { return false }
-            return appRules[bid] == .ignore
-        }.map(\.id))
-        let floaterIDs = Set(windows.filter {
-            guard let bid = $0.bundleID else { return false }
-            return appRules[bid] == .float
-        }.map(\.id))
-
-        let tiledIDs = Set(windows.map(\.id)).subtracting(ignoreIDs).subtracting(floaterIDs)
+        // `filterWindows` already dropped ignored apps.
+        let floaterIDs = Set(windows.filter(isFloating).map(\.id))
+        let tiledIDs = Set(windows.map(\.id)).subtracting(floaterIDs)
         // Desired slot order: `windows` already arrive in preserved leaf order.
         let orderedTiledIDs = windows.filter { tiledIDs.contains($0.id) }.map(\.id)
 
         var mapper = WindowMapper(realWindows: windows)
-        print("[tiler] mapped \(mapper.pureWindows.count) pure windows (\(tiledIDs.count) tiled, \(ignoreIDs.count) ignored, \(floaterIDs.count) floated)")
+        print("[tiler] mapped \(mapper.pureWindows.count) pure windows (\(tiledIDs.count) tiled, \(floaterIDs.count) floated)")
 
         // Build the display tree with only tiled windows, using the active
         // layout mode (bsp, masterStack or columns).
         // splitStates arrive keyed on stable identities; translate them onto this
         // pass's ids so they attach to the nodes they were captured from.
+        let resolvedStates = mapper.resolveSplitStates(splitStates, identity: identity)
         let workspace = makeWorkspace(displayID: display.id, ordered: orderedTiledIDs, screenRect: screenRect,
-                                      splitStates: mapper.resolveSplitStates(splitStates))
+                                      splitStates: resolvedStates)
 
         let layout = workspace.getLayout()
         print("[tiler]   layout has \(layout.count) entries:")
@@ -144,12 +149,15 @@ struct Tiler {
         var iteration = 0
         while !floated.isEmpty && iteration < 3 {
             iteration += 1
-            let remainingOrdered = orderedTiledIDs.filter { !floated.contains($0) }
+            let remainingOrdered = orderedTiledIDs.filter { !allFloated.contains($0) }
             guard !remainingOrdered.isEmpty else {
-                print("[tiler]   all remaining windows overflowed — giving up")
+                print("[tiler]   no window fits its tile — nothing left to tile")
+                resultWorkspace = makeWorkspace(displayID: display.id, ordered: [], screenRect: screenRect)
+                finalTargets = [:]
                 break
             }
-            resultWorkspace = makeWorkspace(displayID: display.id, ordered: remainingOrdered, screenRect: screenRect)
+            resultWorkspace = makeWorkspace(displayID: display.id, ordered: remainingOrdered, screenRect: screenRect,
+                                            splitStates: resolvedStates)
             let newLayout = resultWorkspace.getLayout()
             if newLayout.isEmpty { break }
             (targets, floated) = mapper.computeLayout(newLayout, screenRect: screenRect,
@@ -169,6 +177,14 @@ struct Tiler {
             floatedIDs: floaterIDs.union(allFloated),
             animationTargets: finalTargets
         )
+    }
+
+    /// Whether a window stays out of the tree: the user's choice for this window,
+    /// else it did not fit earlier, else its app's rule.
+    func isFloating(_ window: MacWindow) -> Bool {
+        if let override = floatOverrides[window.splitIdentity] { return override }
+        if autoFloated.contains(window.splitIdentity) { return true }
+        return window.bundleID.map { config.appRules[$0] == .float } ?? false
     }
 
     /// Fresh tree for `orderedIDs` under the display's effective layout mode.
