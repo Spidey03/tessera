@@ -228,7 +228,10 @@ pushed, and `scripts/sign_release.sh` adds `appcast.json.sig` and publishes it.
 | `⌘⌥J` / `⌘⌥L` | Focus right / next |
 | `⌘⌥I` / `⌘⌥M` | Focus up / down |
 | `⌘⌥↓` / `⌘⌥↑` | Focus next / previous window in layout order |
+| `⌘⌥⇧H` / `⌘⌥⇧L` / `⌘⌥⇧I` / `⌘⌥⇧M` | Swap the focused window left / right / up / down |
 | `⌘⌥⇧F` | Float the focused window, or tile it again |
+| `⌘⌥⇧B` | Balance: give windows equal sizes (bsp mode) |
+| `⌘⌥⇧N` | Move the focused window to the next display |
 | `⌘⌥W` | Take the focused window out of the layout (`⌘⌥⇧F` puts it back) |
 | `⌘⌥F` | Toggle fullscreen |
 | `⌘⌥Space` | Toggle split direction (bsp mode) |
@@ -237,6 +240,15 @@ pushed, and `scripts/sign_release.sh` adds `appcast.json.sig` and publishes it.
 | `⌘⌥⇧Q` | Quit daemon |
 
 All hotkeys are remappable. The **Settings** window (menu bar icon → Settings, or `⌘,`) has a **Hotkeys** list: click a combo and press the new keys to change it, or Reset to restore the default. The same overrides live under `"hotkeys"` in `~/.config/tessera/config.json` (`{action: {keyCode, flags}}`). Overriding an action adds its combo and frees that exact combo from whoever else used it; existing aliases of the same action (e.g. `focusLeft` answering to both ⌘⌥H and ⌘⌥K) stay active unless their combo is claimed. ⌘⌥⇧⌃ must match exactly, so the same key can have different actions with and without `⇧`. Changes take effect on Save (daemon reloads live).
+
+### Command line
+
+`tessera send <action>` drives the running daemon from a shell, script, or launcher such as Raycast. `tessera --help` lists the actions: every hotkey action, plus `reload` and `setLayout:<mode>`. From a source checkout, use `swift run TesseraDaemon send <action>`.
+
+```bash
+tessera send swapLeft
+tessera send setLayout:columns
+```
 
 ### Layout Behavior
 
@@ -249,6 +261,7 @@ All hotkeys are remappable. The **Settings** window (menu bar icon → Settings,
 - **Split weights**: `⌘⌥[` / `⌘⌥]` nudge the focused bsp split's ratio toward the focused window. Step and clamp range are configurable:
   `splitResizeStep` (0.10), `splitMinRatio` (0.2), `splitMaxRatio` (0.8) in `config.json`. Weights (and split orientation) are remembered per split pair, and survive window add/remove, split-direction toggles, and full re-tiles (`⌘⌥⏎` / layout switch) and, together with window order, a daemon restart (matched by app and window title). Windows that appear later rejoin the re-shaped tree but surviving pairs keep their weights.
 - **Floating windows** stay where you put them: their absolute frame is remembered in `state.json` and restored on the daemon's next launch (a saved frame restores if it still fits on a connected display; otherwise the window falls back to screen-centered). Rule-based floaters that were open at shutdown for short stretches keep their positions.
+- **Mouse**: drop a tiled window on another to swap them, or on another display to tile it there. In bsp mode, dragging a window's edge resizes the split beside it. Nothing re-tiles while the button is down.
 - **New window** splits the largest leaf by area for balanced tile sizes.
 - **Focus** stays on the existing window after a split (configurable via `~/.config/tessera/config.json`).
 - **Gaps**: 8px between windows, 4px outer margin (configurable).

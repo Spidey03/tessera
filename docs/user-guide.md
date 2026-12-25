@@ -302,7 +302,10 @@ hand-edit it.)
 | `⌘⌥J` / `⌘⌥L` | Focus right / next |
 | `⌘⌥I` / `⌘⌥M` | Focus up / down |
 | `⌘⌥↓` / `⌘⌥↑` | Focus next / previous window in layout order |
+| `⌘⌥⇧H` / `⌘⌥⇧L` / `⌘⌥⇧I` / `⌘⌥⇧M` | Swap the focused window left / right / up / down |
 | `⌘⌥⇧F` | Float the focused window, or tile it again |
+| `⌘⌥⇧B` | Balance: give windows equal sizes (bsp mode) |
+| `⌘⌥⇧N` | Move the focused window to the next display |
 | `⌘⌥W` | Take the focused window out of the layout (`⌘⌥⇧F` puts it back) |
 | `⌘⌥F` | Toggle fullscreen |
 | `⌘⌥Space` | Toggle split direction (bsp mode) |
@@ -312,6 +315,21 @@ hand-edit it.)
 
 All are remappable in **Settings…** → Hotkeys (click a combo and press the new
 keys, or Reset). Overrides are stored under `"hotkeys"` in `config.json`.
+
+### Mouse
+
+- **Swap:** drag a tiled window by its title bar and drop it on another one.
+- **Resize:** drag the edge between two tiled windows (bsp mode).
+- **Change display:** drop a window on another display and it is tiled there.
+
+Tessera waits until you release the mouse button before it re-tiles.
+
+### Scripting
+
+`tessera send <action>` tells the running daemon to do something, for example
+`tessera send swapLeft` or `tessera send setLayout:columns`. Run
+`tessera --help` for all actions. Without Homebrew, the binary is
+`~/Library/Application Support/Tessera/Tessera.app/Contents/MacOS/TesseraDaemon`.
 
 ### Spaces and fullscreen apps
 

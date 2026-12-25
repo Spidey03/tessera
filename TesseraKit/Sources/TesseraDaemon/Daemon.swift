@@ -46,6 +46,11 @@ final class Daemon: @unchecked Sendable {
     private var savedFloatRects: [String: FloatRect]
     /// Whether window order and split sizes from the previous run were applied.
     private var didRestoreLayout = false
+    /// A mouse button was down when a window change came in: the user is
+    /// dragging, and the change is handled once they let go.
+    private var dragPending = false
+    /// `waitForMouseUp` is polling.
+    private var isWaitingForMouseUp = false
     /// Incremented to cancel glides still in flight.
     private var animationGeneration = 0
     /// ID of the window currently in fullscreen mode, if any (nil = not in fullscreen)
@@ -188,8 +193,20 @@ final class Daemon: @unchecked Sendable {
             cycleFocus(forward: true)
         case "cyclePrev":
             cycleFocus(forward: false)
+        case "swapLeft":
+            swapWindow(.left)
+        case "swapRight":
+            swapWindow(.right)
+        case "swapUp":
+            swapWindow(.up)
+        case "swapDown":
+            swapWindow(.down)
         case "toggleFloat":
             toggleFloat()
+        case "balance":
+            balance()
+        case "moveToNextDisplay":
+            moveToNextDisplay()
         case "remove":
             removeFocused()
         case "fullscreen":
@@ -239,9 +256,20 @@ final class Daemon: @unchecked Sendable {
     }
 
     /// A window was created, closed, moved, resized, shown or hidden. Re-tile if
-    /// that changed anything.
+    /// that changed anything, treating mouse drags as instructions: dropping a
+    /// window on another swaps them, dragging an edge resizes the split.
     private func handleObservedChange(afterCooldown: Bool = false) {
+        // Never move windows under a pressed mouse button. Look again shortly.
+        if CGEventSource.buttonState(.combinedSessionState, button: .left) {
+            dragPending = true
+            if !isWaitingForMouseUp { waitForMouseUp() }
+            return
+        }
         guard !recentlyTiled else { return } // re-checked when the cooldown ends
+
+        let wasDragging = dragPending
+            || CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDragged) < 1
+        dragPending = false
 
         let frames = currentFrames()
         guard frames != lastFrames else {
@@ -250,7 +278,9 @@ final class Daemon: @unchecked Sendable {
         }
         let sameWindows = Set(frames.keys) == Set(lastFrames.keys)
 
-        if sameWindows, fullscreenWindowID != nil {
+        if sameWindows, wasDragging {
+            applyDrag(from: lastFrames, to: frames)
+        } else if sameWindows, fullscreenWindowID != nil {
             // The resize we made ourselves when entering ⌘⌥F. Re-tiling here
             // would throw the window straight back out of fullscreen.
             lastFrames = frames
@@ -263,10 +293,52 @@ final class Daemon: @unchecked Sendable {
                 return
             }
         }
-        if !afterCooldown || !sameWindows { cooldownRetiles = 0 }
+        if !afterCooldown || !sameWindows || wasDragging { cooldownRetiles = 0 }
 
         print("[auto-tile] windows changed\(afterCooldown ? " during cooldown" : "") — tiling")
         tileWithSuppression()
+    }
+
+    private func waitForMouseUp() {
+        isWaitingForMouseUp = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self else { return }
+            if CGEventSource.buttonState(.combinedSessionState, button: .left) {
+                self.waitForMouseUp()
+            } else {
+                self.isWaitingForMouseUp = false
+                self.handleObservedChange()
+            }
+        }
+    }
+
+    /// Update the tree for a finished drag of one tiled window; the caller
+    /// re-tiles. Dropping a window on another display needs nothing here:
+    /// tiling assigns windows to the display they are on.
+    private func applyDrag(from old: [String: CGRect], to new: [String: CGRect]) {
+        let changed = new.filter { old[$0.key] != $0.value }
+        guard changed.count == 1, let (identity, frame) = changed.first, let oldFrame = old[identity] else { return }
+
+        for (displayID, mapper) in currentMappers {
+            guard let window = mapper.allWindows.first(where: { $0.splitIdentity == identity }),
+                  let ws = currentWorkspaces[displayID],
+                  ws.contains(id: window.id) else { continue }
+
+            switch DragGesture.classify(from: Rect(oldFrame), to: Rect(frame)) {
+            case .move:
+                guard let cursor = CGEvent(source: nil)?.location,
+                      let target = ws.windowID(atX: cursor.x, y: cursor.y),
+                      ws.swapWindows(window.id, target) else { return }
+                print("[drag] swapped \(window.appName) with the window it was dropped on")
+            case let .resize(left, right, top, bottom):
+                if ws.moveEdges(of: window.id, left: left, right: right, top: top, bottom: bottom) {
+                    print("[drag] resized splits around \(window.appName)")
+                }
+            case nil:
+                break
+            }
+            return
+        }
     }
 
     // MARK: - Tiling
@@ -700,7 +772,30 @@ final class Daemon: @unchecked Sendable {
         if !mapper.focusWindow(id: id) { print("[focus] failed to focus window") }
     }
 
-    // MARK: - Floating
+    // MARK: - Rearranging
+
+    /// Exchange the focused window with its neighbour in `direction`.
+    func swapWindow(_ direction: Direction) {
+        guard let (displayID, ws, focusedID) = tiledContext("swap") else { return }
+        guard let neighbor = ws.neighborID(of: focusedID, direction: direction),
+              ws.swapWindows(focusedID, neighbor) else {
+            print("[swap] no window \(direction.rawValue)")
+            return
+        }
+        applyTreeChange(displayID: displayID)
+        print("[swap] swapped \(direction.rawValue) on display \(displayID)")
+    }
+
+    /// Even out split sizes on the active display.
+    func balance() {
+        guard let (displayID, ws, _, _) = activeContext("balance") else { return }
+        guard ws.balance() else {
+            print("[balance] needs bsp mode and at least two tiled windows")
+            return
+        }
+        applyTreeChange(displayID: displayID)
+        print("[balance] balanced display \(displayID)")
+    }
 
     /// Float the focused window, or tile it if it is floating.
     func toggleFloat() {
@@ -724,6 +819,24 @@ final class Daemon: @unchecked Sendable {
         tiler.autoFloated.remove(window.splitIdentity)
         print("[float] \(window.appName): \(floating ? "floating" : "tiled")")
         tileWithSuppression(glideAll: true)
+    }
+
+    /// Move the focused window to the next display and tile it there.
+    func moveToNextDisplay() {
+        guard let (displayID, _, mapper, focusedID) = activeContext("display"),
+              let focusedID, var window = mapper.window(withID: focusedID) else { return }
+        let displays = ScreenManager.displays
+        guard displays.count > 1, let index = displays.firstIndex(where: { $0.id == displayID }) else {
+            print("[display] no other display")
+            return
+        }
+        let target = displays[(index + 1) % displays.count]
+        // Tiling assigns a window to the display holding its center.
+        let size = window.actualSize() ?? window.size
+        window.setPosition(CGPoint(x: target.rect.x + (target.rect.width - size.width) / 2,
+                                   y: target.rect.y + (target.rect.height - size.height) / 2))
+        print("[display] moved \(window.appName) to \(target.name)")
+        tileWithSuppression()
     }
 
     // MARK: - Cooldown
@@ -980,4 +1093,10 @@ extension Notification.Name {
     static let tesseraDaemonDidStart = Notification.Name("TesseraDaemonDidStart")
     /// Posted by the daemon right before it exits (quit hotkey, quit command, SIGTERM).
     static let tesseraDaemonDidQuit = Notification.Name("TesseraDaemonDidQuit")
+}
+
+private extension Rect {
+    init(_ rect: CGRect) {
+        self.init(x: rect.origin.x, y: rect.origin.y, width: rect.width, height: rect.height)
+    }
 }

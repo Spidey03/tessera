@@ -450,9 +450,97 @@ public final class Workspace: @unchecked Sendable {
         return best?.id
     }
 
+    // MARK: - Rearranging
+
+    /// Exchange the tiles of two windows. Tile geometry and split ratios stay
+    /// where they are, and focus follows the window. Works in every layout mode.
+    @discardableResult
+    public func swapWindows(_ first: String, _ second: String) -> Bool {
+        guard first != second,
+              let a = findPathToLeaf(root, windowId: first)?.target,
+              let b = findPathToLeaf(root, windowId: second)?.target else { return false }
+        let gap = config.gapSize / 2.0
+        a.window = Window(id: second, rect: a.rect.inset(by: gap))
+        b.window = Window(id: first, rect: b.rect.inset(by: gap))
+        swap(&a.isFocused, &b.isFocused)
+        return true
+    }
+
     /// Whether the window `id` is in this tree.
     public func contains(id: String) -> Bool {
         containsWindowID(root, windowId: id)
+    }
+
+    /// The window whose tile (gaps included) contains the point.
+    public func windowID(atX x: Double, y: Double) -> String? {
+        var leaves: [TreeNode] = []
+        collectLeafNodes(root, into: &leaves)
+        return leaves.first {
+            x >= $0.rect.x && x < $0.rect.x + $0.rect.width
+                && y >= $0.rect.y && y < $0.rect.y + $0.rect.height
+        }?.window?.id
+    }
+
+    /// Give every window along a split axis an equal share, keeping each
+    /// split's orientation. bsp only; false otherwise or with fewer than two
+    /// windows.
+    @discardableResult
+    public func balance() -> Bool {
+        guard currentMode == .bsp, let root, !root.isLeaf else { return false }
+        forEachInternalNode(root) { node in
+            guard let axis = node.splitType else { return }
+            let first = Double(tileCount(node.leftChild, along: axis))
+            let second = Double(tileCount(node.rightChild, along: axis))
+            node.ratio = first / (first + second)
+        }
+        reflow(root, in: root.rect, gap: config.gapSize / 2.0)
+        return true
+    }
+
+    /// How many tiles sit side by side along `axis` in this subtree.
+    private func tileCount(_ node: TreeNode?, along axis: SplitType) -> Int {
+        guard let node, !node.isLeaf else { return 1 }
+        let first = tileCount(node.leftChild, along: axis)
+        let second = tileCount(node.rightChild, along: axis)
+        return node.splitType == axis ? first + second : max(first, second)
+    }
+
+    /// Move the splits bordering a window by how far the user dragged its edges
+    /// (see `DragGesture.resize`). An edge on the screen border has no split
+    /// and is ignored. bsp only; false when no split moved.
+    @discardableResult
+    public func moveEdges(of id: String, left: Double = 0, right: Double = 0,
+                          top: Double = 0, bottom: Double = 0) -> Bool {
+        guard currentMode == .bsp, let root else { return false }
+        // The right/bottom edge belongs to the nearest split that has the window
+        // on its first side; the left/top edge to one that has it on the second.
+        let edges: [(delta: Double, axis: SplitType, windowIsFirst: Bool)] = [
+            (left, .vertical, false), (right, .vertical, true),
+            (top, .horizontal, false), (bottom, .horizontal, true),
+        ]
+        var changed = false
+        for edge in edges where edge.delta != 0 {
+            guard let node = nearestSplit(around: id, axis: edge.axis, windowIsFirst: edge.windowIsFirst) else { continue }
+            let length = edge.axis == .vertical ? node.rect.width : node.rect.height
+            guard length > 0 else { continue }
+            let ratio = (node.ratio ?? 0.5) + edge.delta / length
+            node.ratio = min(max(ratio, config.splitMinRatio), config.splitMaxRatio)
+            changed = true
+        }
+        if changed { reflow(root, in: root.rect, gap: config.gapSize / 2.0) }
+        return changed
+    }
+
+    private func nearestSplit(around id: String, axis: SplitType, windowIsFirst: Bool) -> TreeNode? {
+        var node = root
+        var nearest: TreeNode?
+        while let current = node, !current.isLeaf {
+            let isFirst = containsWindowID(current.leftChild, windowId: id)
+            guard isFirst || containsWindowID(current.rightChild, windowId: id) else { return nil }
+            if current.splitType == axis, isFirst == windowIsFirst { nearest = current }
+            node = isFirst ? current.leftChild : current.rightChild
+        }
+        return nearest
     }
 
     // MARK: - Internal

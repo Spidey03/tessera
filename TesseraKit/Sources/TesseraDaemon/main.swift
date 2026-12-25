@@ -16,12 +16,16 @@ if CommandLine.arguments.contains("--version") {
 if CommandLine.arguments.contains("--help") {
     print("""
     Usage: TesseraDaemon [options]
+           TesseraDaemon send <action>
 
     BSP tiling window manager for macOS.
 
     Options:
       --version   Print the version and exit.
       --help      Show this help and exit.
+
+    send <action>   Tell the running daemon to do something, e.g. from a script:
+      \(DaemonCommand.names.joined(separator: "\n  "))
 
     Hotkeys (default, configurable via ~/.config/tessera/config.json):
     \(HotkeyBindings.canonicalActions.map { action in
@@ -32,6 +36,10 @@ if CommandLine.arguments.contains("--help") {
     ~/.config/tessera/state.json.
     """)
     exit(0)
+}
+
+if CommandLine.arguments.dropFirst().first == "send" {
+    exit(DaemonCommand.send(Array(CommandLine.arguments.dropFirst(2))))
 }
 
 if let unknown = CommandLine.arguments.dropFirst().first {
