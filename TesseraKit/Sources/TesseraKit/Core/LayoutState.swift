@@ -34,7 +34,7 @@ public struct FloatRect: Codable, Sendable, Equatable {
 /// just `displayModes` still decodes, and full state round-trips losslessly.
 public struct LayoutState: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
-        case displayModes, floatRects, splitStates
+        case displayModes, floatRects, splitStates, windowOrders
     }
 
     /// Layout mode overrides keyed by decimal display ID. Entries not present
@@ -47,15 +47,22 @@ public struct LayoutState: Codable, Sendable, Equatable {
     /// in the tree (see `Workspace.captureSplitState`).
     public var splitStates: [String: [String: SplitState]]
 
+    /// Tiled windows in layout order, keyed by decimal display ID. Each entry is
+    /// `"appName|title"`. Split states only match if the tree is rebuilt in
+    /// this order, so the two are restored together after a restart.
+    public var windowOrders: [String: [String]]
+
     /// Absolute float frames for windows keyed by `"appName|title"`.
     public var floatRects: [String: FloatRect]
 
     public init(displayModes: [String: LayoutMode] = [:],
                 splitStates: [String: [String: SplitState]] = [:],
-                floatRects: [String: FloatRect] = [:]) {
+                floatRects: [String: FloatRect] = [:],
+                windowOrders: [String: [String]] = [:]) {
         self.displayModes = displayModes
         self.splitStates = splitStates
         self.floatRects = floatRects
+        self.windowOrders = windowOrders
     }
 
     public init(from decoder: Decoder) throws {
@@ -63,6 +70,7 @@ public struct LayoutState: Codable, Sendable, Equatable {
         displayModes = try c.decodeIfPresent([String: LayoutMode].self, forKey: .displayModes) ?? [:]
         splitStates = try c.decodeIfPresent([String: [String: SplitState]].self, forKey: .splitStates) ?? [:]
         floatRects = try c.decodeIfPresent([String: FloatRect].self, forKey: .floatRects) ?? [:]
+        windowOrders = try c.decodeIfPresent([String: [String]].self, forKey: .windowOrders) ?? [:]
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -70,6 +78,7 @@ public struct LayoutState: Codable, Sendable, Equatable {
         try c.encode(displayModes, forKey: .displayModes)
         try c.encode(splitStates, forKey: .splitStates)
         try c.encode(floatRects, forKey: .floatRects)
+        try c.encode(windowOrders, forKey: .windowOrders)
     }
 
     /// The effective mode for a display: its override, else `fallback`.
@@ -100,6 +109,16 @@ public struct LayoutState: Codable, Sendable, Equatable {
         }
     }
 
+    /// Saved layout order for a display (empty when none).
+    public func windowOrder(for displayID: UInt32) -> [String] {
+        windowOrders[String(displayID)] ?? []
+    }
+
+    /// Set the saved layout order for a display (empty removes it).
+    public mutating func setWindowOrder(_ order: [String], for displayID: UInt32) {
+        windowOrders[String(displayID)] = order.isEmpty ? nil : order
+    }
+
     /// Saved float frame for a window key, if any.
     public func floatRect(for windowKey: String) -> FloatRect? {
         floatRects[windowKey]
@@ -116,6 +135,7 @@ public struct LayoutState: Codable, Sendable, Equatable {
         let live = Set(liveDisplayIDs.map(String.init))
         displayModes = displayModes.filter { live.contains($0.key) }
         splitStates = splitStates.filter { live.contains($0.key) }
+        windowOrders = windowOrders.filter { live.contains($0.key) }
     }
 }
 

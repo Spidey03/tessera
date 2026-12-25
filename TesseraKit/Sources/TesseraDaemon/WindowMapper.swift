@@ -53,10 +53,6 @@ public struct WindowMapper {
         return true
     }
 
-    public var focusedWindow: MacWindow? {
-        mapping.values.first { $0.isGloballyFocused }
-    }
-
     public var allWindows: [MacWindow] {
         Array(mapping.values)
     }
@@ -92,8 +88,8 @@ public struct WindowMapper {
             .map { Window(id: $0.id) }
     }
 
-    /// Like applyLayout but does NOT move windows — only resizes them for overflow detection
-    /// and returns the target positions. Use animateTo to smoothly move windows to these targets.
+    /// Does NOT move windows — only resizes them for overflow detection
+    /// and returns the target positions. The caller places them.
     @discardableResult
     public mutating func computeLayout(_ layout: [(Window, Rect)], screenRect: Rect, overflowThreshold: Double) ->(targets: [String: CGPoint], floatedIDs: Set<String>) {
         var targets: [String: CGPoint] = [:]
@@ -139,56 +135,6 @@ public struct WindowMapper {
         }
         print("[mapper] layout computed: \(moved) evaluated (\(targets.count) to tile, \(floatedIDs.count) floated)")
         return (targets, floatedIDs)
-    }
-
-    @discardableResult
-    public mutating func applyLayout(_ layout: [(Window, Rect)], screenRect: Rect, overflowThreshold: Double) -> Set<String> {
-        var floatedIDs: Set<String> = []
-        var moved = 0
-        let visibleBounds = CGRect(x: screenRect.x, y: screenRect.y,
-                                   width: screenRect.width, height: screenRect.height)
-
-        for (pureWin, rect) in layout {
-            guard var macWin = mapping[pureWin.id] else {
-                print("[mapper]   SKIP: \(pureWin.id) not found in mapping")
-                continue
-            }
-            let cgRect = CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
-
-            // Try to resize to tile size first, then check actual size for overflow
-            macWin.setSize(cgRect.size)
-
-            if let actualSize = macWin.actualSize() {
-                let windowBottom = cgRect.origin.y + actualSize.height
-                let windowRight = cgRect.origin.x + actualSize.width
-                let screenBottom = visibleBounds.origin.y + visibleBounds.height
-                let screenRight = visibleBounds.origin.x + visibleBounds.width
-
-                let overflow = Double(max(windowBottom - screenBottom, windowRight - screenRight))
-                if AutoFloat.shouldAutoFloat(overflow: overflow, threshold: overflowThreshold) {
-                    floatedIDs.insert(pureWin.id)
-                    print("[mapper]   \(macWin.appName): \"\(macWin.title)\" → auto-float: overflows screen by \(Int(overflow))px (threshold \(Int(overflowThreshold))px), keeping at (\(Int(macWin.position.x)),\(Int(macWin.position.y)))")
-                } else if cgRect.width > 0 && cgRect.height > 0 &&
-                          (actualSize.width < cgRect.width * 0.5 || actualSize.height < cgRect.height * 0.5) {
-                    floatedIDs.insert(pureWin.id)
-                    print("[mapper]   \(macWin.appName): \"\(macWin.title)\" → undersized at \(Int(actualSize.width))x\(Int(actualSize.height)) (tile: \(Int(cgRect.width))x\(Int(cgRect.height))), keeping at (\(Int(macWin.position.x)),\(Int(macWin.position.y)))")
-                } else {
-                    macWin.setPosition(cgRect.origin)
-                    print("[mapper]   \(macWin.appName): \"\(macWin.title)\" → pos(\(Int(rect.x)),\(Int(rect.y))) size(\(Int(actualSize.width))x\(Int(actualSize.height)))")
-                }
-            } else {
-                macWin.setPosition(cgRect.origin)
-                print("[mapper]   \(macWin.appName): \"\(macWin.title)\" → pos(\(Int(rect.x)),\(Int(rect.y))) size(\(Int(rect.width))x\(Int(rect.height)))")
-            }
-
-            mapping[pureWin.id] = macWin
-            moved += 1
-        }
-        print("[mapper] layout applied: \(moved) moved")
-        if !floatedIDs.isEmpty {
-            print("[mapper] floated \(floatedIDs.count) window(s)")
-        }
-        return floatedIDs
     }
 
     @discardableResult

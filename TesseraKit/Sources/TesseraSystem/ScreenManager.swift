@@ -48,7 +48,8 @@ public enum ScreenManager {
         }
     }
 
-    /// ID of the main display (menu bar display), falling back to the first display.
+    /// ID of the display with keyboard focus (`NSScreen.main`), falling back to
+    /// the primary display.
     public static var mainDisplayID: CGDirectDisplayID? {
         if let main = NSScreen.main {
             return (main.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
@@ -56,14 +57,15 @@ public enum ScreenManager {
         return displays.first?.id
     }
 
-    /// Top edge (bottom-left y) of the main display. AX positions are global
-    /// top-left coordinates anchored to the main display's top-left corner,
+    /// Top edge (bottom-left y) of the primary display. AX positions are global
+    /// top-left coordinates anchored to the primary display's top-left corner,
     /// so every display's rect must be converted against this edge.
+    ///
+    /// The primary display is `NSScreen.screens[0]`. It is not `NSScreen.main`,
+    /// which follows keyboard focus and would shift every rect whenever focus
+    /// was on a second display of a different height.
     private static func mainDisplayTop() -> Double {
-        if let main = NSScreen.main {
-            return main.frame.origin.y + main.frame.height
-        }
-        return (NSScreen.screens.first?.frame.maxY).map { Double($0) } ?? 0
+        (NSScreen.screens.first?.frame.maxY).map { Double($0) } ?? 0
     }
 
     /// Convert an NSScreen frame + visible-frame pair (bottom-left origin)

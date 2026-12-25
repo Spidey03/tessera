@@ -300,7 +300,10 @@ hand-edit it.)
 | `⌘⌥⏎` | Tile all windows |
 | `⌘⌥H` / `⌘⌥K` | Focus left / previous |
 | `⌘⌥J` / `⌘⌥L` | Focus right / next |
-| `⌘⌥W` | Remove focused window |
+| `⌘⌥I` / `⌘⌥M` | Focus up / down |
+| `⌘⌥↓` / `⌘⌥↑` | Focus next / previous window in layout order |
+| `⌘⌥⇧F` | Float the focused window, or tile it again |
+| `⌘⌥W` | Take the focused window out of the layout (`⌘⌥⇧F` puts it back) |
 | `⌘⌥F` | Toggle fullscreen |
 | `⌘⌥Space` | Toggle split direction (bsp mode) |
 | `⌘⌥[` / `⌘⌥]` | Shrink / grow the focused split (bsp mode) |

@@ -6,21 +6,6 @@ import TesseraKit
 import TesseraSystem
 import TesseraUI
 
-// MARK: - Local KeyBinding (duplicated from TesseraDaemon for testability)
-
-struct KeyBinding: Sendable {
-    let keyCode: CGKeyCode
-    let flags: CGEventFlags
-    let action: String
-
-    func matches(event: CGEvent) -> Bool {
-        let eventKeyCode = event.getIntegerValueField(.keyboardEventKeycode)
-        guard eventKeyCode == keyCode else { return false }
-        guard !flags.isEmpty else { return false }
-        return flags.isSubset(of: event.flags)
-    }
-}
-
 // MARK: - Test utilities
 
 enum TestError: Error, CustomStringConvertible {
@@ -595,6 +580,20 @@ func testKeyBindingExtraFlagsStillMatches() throws {
     event.flags = [.maskCommand, .maskAlternate, .maskNonCoalesced, .maskAlphaShift]
     let binding = KeyBinding(keyCode: 36, flags: [.maskCommand, .maskAlternate], action: "tile")
     try assert(binding.matches(event: event))
+}
+
+func testKeyBindingModifiersMatchExactly() throws {
+    // ⌘⌥H (focus) and ⌘⌥⇧H (swap) are different hotkeys.
+    let focus = KeyBinding(keyCode: 4, flags: [.maskCommand, .maskAlternate], action: "focusLeft")
+    let swap = KeyBinding(keyCode: 4, flags: [.maskCommand, .maskAlternate, .maskShift], action: "swapLeft")
+    let event = CGEvent(keyboardEventSource: nil, virtualKey: 4, keyDown: true)!
+    event.flags = [.maskCommand, .maskAlternate, .maskShift]
+    try assert(swap.matches(event: event))
+    try assert(!focus.matches(event: event), "an extra Shift must not trigger the plain combo")
+    // Arrow keys always carry fn + numeric pad.
+    let arrow = CGEvent(keyboardEventSource: nil, virtualKey: 125, keyDown: true)!
+    arrow.flags = [.maskCommand, .maskAlternate, .maskSecondaryFn, .maskNumericPad]
+    try assert(KeyBinding(keyCode: 125, flags: [.maskCommand, .maskAlternate], action: "cycleNext").matches(event: arrow))
 }
 
 func testKeyBindingEmptyFlagsNeverMatch() throws {
@@ -1488,6 +1487,21 @@ func testHotkeyMergeOverrideFreesOnlyTheClaimedKey() throws {
     try assert(merged.contains { $0.action == "focusRight" && $0.keyCode == 38 })
 }
 
+func testHotkeyDefaultCombosAreUnique() throws {
+    let combos = HotkeyBindings.defaults.map(\.display)
+    try assertEqual(Set(combos).count, combos.count)
+}
+
+func testHotkeyMergeKeepsSameKeyWithOtherModifiers() throws {
+    // The example config written on first run overrides focusLeft with ⌘⌥H.
+    // That must not strip ⌘⌥⇧H from another action.
+    let shifted = HotkeyBinding(action: "swapLeft", keyCode: 4, flags: ["cmd", "opt", "shift"])
+    let merged = HotkeyBindings.merge(defaults: HotkeyBindings.defaults + [shifted],
+                                      overrides: ["focusLeft": HotkeySpec(keyCode: 4, flags: ["cmd", "opt"])])
+    try assertEqual(HotkeyBindings.activeCombos(merged, action: "swapLeft"), ["⌘⌥⇧H"])
+    try assertEqual(HotkeyBindings.activeCombos(merged, action: "focusLeft"), ["⌘⌥H", "⌘⌥K"])
+}
+
 func testHotkeyMergeActiveCombos() throws {
     try assertEqual(HotkeyBindings.activeCombos(HotkeyBindings.defaults, action: "focusLeft"), ["⌘⌥H", "⌘⌥K"])
     try assertEqual(HotkeyBindings.activeCombos(HotkeyBindings.defaults, action: "quit"), ["⌘⌥⇧Q"])
@@ -1521,7 +1535,7 @@ func testHotkeyCanonicalActionsCoverDefaults() throws {
     let defaultActions = Set(HotkeyBindings.defaults.map { $0.action })
     let canonical = Set(HotkeyBindings.canonicalActions)
     try assert(defaultActions.isSubset(of: canonical))
-    try assertEqual(HotkeyBindings.canonicalActions.count, 14)
+    try assertEqual(canonical, defaultActions) // every action has a default hotkey
 }
 
 func testHotkeyConflictNoneForFreeCombo() throws {
@@ -1530,7 +1544,6 @@ func testHotkeyConflictNoneForFreeCombo() throws {
                                          flags: ["cmd", "opt", "shift"],
                                          against: HotkeyBindings.defaults)
     try assert(conflict.isEmpty, "expected no conflict, got \(conflict)")
-    try assertEqual(conflict.displacedActions, [])
     try assertEqual(conflict.systemShortcut, nil)
 }
 
@@ -1541,7 +1554,6 @@ func testHotkeyConflictExactComboIsRefused() throws {
                                          against: HotkeyBindings.defaults)
     try assertEqual(conflict.refusedBy?.action, "focusLeft")
     try assertEqual(conflict.refusedBy?.display, "⌘⌥H")
-    try assertEqual(conflict.displacedActions, ["focusLeft"])
     try assert(!conflict.isEmpty)
     // Self-rebinding the same action is not a conflict.
     let selfBind = HotkeyConflicts.check(action: "focusLeft", keyCode: 4,
@@ -1551,16 +1563,12 @@ func testHotkeyConflictExactComboIsRefused() throws {
     try assertEqual(selfBind.refusedBy, nil)
 }
 
-func testHotkeyConflictCountsSameKeyDifferentModifiers() throws {
-    // merge() frees by key code alone, so ⌘⇧H strips ⌘⌥H from focusLeft.
-    // Not an exact match, so it is a warning (refusedBy nil), not a refusal.
+func testHotkeyConflictIgnoresSameKeyDifferentModifiers() throws {
+    // ⌘⇧H is free even though ⌘⌥H is focusLeft.
     let conflict = HotkeyConflicts.check(action: "focusUp", keyCode: 4,
                                          flags: ["cmd", "shift"],
                                          against: HotkeyBindings.defaults)
-    try assertEqual(conflict.displacedActions, ["focusLeft"])
-    try assertEqual(conflict.refusedBy, nil)
-    try assertEqual(conflict.systemShortcut, nil)
-    try assert(!conflict.isEmpty)
+    try assert(conflict.isEmpty, "expected no conflict, got \(conflict)")
 }
 
 func testHotkeyConflictFlagsSystemShortcut() throws {
@@ -1568,7 +1576,6 @@ func testHotkeyConflictFlagsSystemShortcut() throws {
     let space = HotkeyConflicts.check(action: "tile", keyCode: 49, flags: ["command"],
                                       against: HotkeyBindings.defaults)
     try assertEqual(space.systemShortcut, "⌘Space")
-    try assertEqual(space.displacedActions, [])
     // ⌘⇧4 matches exactly; ⌘⌥⇧4 (extra modifier) does not.
     let shot = HotkeyConflicts.check(action: "tile", keyCode: 21, flags: ["cmd", "shift"],
                                      against: HotkeyBindings.defaults)
@@ -1578,17 +1585,39 @@ func testHotkeyConflictFlagsSystemShortcut() throws {
     try assertEqual(notSystem.systemShortcut, nil)
 }
 
-func testHotkeyConflictReportsSystemAndDisplacedTogether() throws {
-    // ⌘Q is both a system shortcut and quit's key (keyCode 12) under another
-    // modifier set, so both signals appear. Re-claiming quit's own combo is not
-    // a conflict.
-    let cmdQ = HotkeyConflicts.check(action: "tile", keyCode: 12, flags: ["cmd"],
-                                     against: HotkeyBindings.defaults)
-    try assertEqual(cmdQ.systemShortcut, "⌘Q")
-    try assertEqual(cmdQ.displacedActions, ["quit"])
-    let ownQuit = HotkeyConflicts.check(action: "quit", keyCode: 12, flags: ["cmd", "opt", "shift"],
-                                        against: HotkeyBindings.defaults)
-    try assert(ownQuit.isEmpty)
+// MARK: - Neighbor lookup
+
+/// A(left-top) C(left-bottom) B(right) on 1000x1000 without gaps.
+private func threeWindowWorkspace() -> Workspace {
+    let ws = Workspace(monitorRect: Rect(x: 0, y: 0, width: 1000, height: 1000),
+                       config: TesseraConfig(gapSize: 0, outerGap: 0))
+    ws.applyPreset(.bsp, orderedIDs: ["A", "C", "B"])
+    return ws
+}
+
+private func rect(of id: String, in ws: Workspace) -> Rect? {
+    ws.getLayout().first { $0.0.id == id }?.1
+}
+
+func testNeighborFindsAdjacentWindows() throws {
+    let ws = threeWindowWorkspace()
+    try assertEqual(ws.neighborID(of: "A", direction: .down), "C")
+    try assertEqual(ws.neighborID(of: "C", direction: .right), "B")
+    try assertEqual(ws.neighborID(of: "A", direction: .left), nil)
+    try assertEqual(ws.neighborID(of: "missing", direction: .left), nil)
+}
+
+func testLayoutStateWindowOrderRoundTrips() throws {
+    var state = LayoutState()
+    state.setWindowOrder(["Safari|A", "Notes|B"], for: 1)
+    state.setWindowOrder(["Mail|C"], for: 2)
+    let decoded = try JSONDecoder().decode(LayoutState.self, from: JSONEncoder().encode(state))
+    try assertEqual(decoded, state)
+    state.prune(liveDisplayIDs: [1])
+    try assertEqual(state.windowOrder(for: 1), ["Safari|A", "Notes|B"])
+    try assertEqual(state.windowOrder(for: 2), [])
+    let legacy = try JSONDecoder().decode(LayoutState.self, from: Data(#"{"displayModes":{}}"#.utf8))
+    try assertEqual(legacy.windowOrders, [:])
 }
 
 // MARK: - Update model (ReleaseVersion / UpdateAppcast)
@@ -2131,9 +2160,8 @@ let tests: [(String, () throws -> Void)] = [
     ("Hotkey canonical actions cover defaults", testHotkeyCanonicalActionsCoverDefaults),
     ("Hotkey conflict: none for free combo", testHotkeyConflictNoneForFreeCombo),
     ("Hotkey conflict: exact combo is refused", testHotkeyConflictExactComboIsRefused),
-    ("Hotkey conflict: same key, other modifiers displaces", testHotkeyConflictCountsSameKeyDifferentModifiers),
+    ("Hotkey conflict: same key, other modifiers is free", testHotkeyConflictIgnoresSameKeyDifferentModifiers),
     ("Hotkey conflict: flags system shortcut", testHotkeyConflictFlagsSystemShortcut),
-    ("Hotkey conflict: system and displaced together", testHotkeyConflictReportsSystemAndDisplacedTogether),
     // Update model
     ("Version compare accepts alphanumeric components", testVersionCompareAcceptsAlphanumericComponents),
     ("Version compare handles shorter forms", testVersionCompareShorterForms),
@@ -2157,6 +2185,11 @@ let tests: [(String, () throws -> Void)] = [
     ("Onboarding row carries the probed status", testOnboardingRowCarriesProbedStatus),
     ("Onboarding summary covers each combination", testOnboardingSummaryCombinations),
     ("First-launch flag gates automatic onboarding", testFirstLaunchFlagGatesAutomaticOnboarding),
+    ("KeyBinding modifiers match exactly", testKeyBindingModifiersMatchExactly),
+    ("Default hotkey combos are unique", testHotkeyDefaultCombosAreUnique),
+    ("Hotkey merge keeps same key with other modifiers", testHotkeyMergeKeepsSameKeyWithOtherModifiers),
+    ("Neighbor lookup finds adjacent windows", testNeighborFindsAdjacentWindows),
+    ("Window order round-trips through state.json", testLayoutStateWindowOrderRoundTrips),
 ]
 
 

@@ -53,12 +53,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         "focusDown": "Focus down",
         "cycleNext": "Cycle next window",
         "cyclePrev": "Cycle previous window",
-        "remove": "Remove focused window",
+        "remove": "Float focused window (remove)",
         "fullscreen": "Toggle fullscreen",
         "toggleSplit": "Toggle split direction",
         "resizeShrink": "Resize split — shrink",
         "resizeGrow": "Resize split — grow",
         "cycleLayout": "Cycle layout",
+        "toggleFloat": "Toggle float for window",
         "quit": "Quit daemon",
     ]
 
@@ -429,29 +430,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             statusLabel.stringValue = "\(existing.action) already uses \(existing.display)."
             return
         }
-        // Same key with other modifiers and system shortcuts: warn, but apply.
-        // On Save the merge frees any displaced key exactly as before.
+        // System shortcuts: warn, but apply.
         settings.hotkeys[action] = spec
-        hotkeyWarnings[action] = conflictWarning(for: conflict)
+        hotkeyWarnings[action] = conflict.systemShortcut.map { "Overrides macOS shortcut \($0)." }
         cancelHotkeyRecording()
-        // Refresh every row: a displaced action's combo has changed too.
         for row in hotkeyRows {
             refreshHotkeyRow(row)
         }
-    }
-
-    private func conflictWarning(for conflict: HotkeyConflict) -> String {
-        var parts: [String] = []
-        if !conflict.displacedActions.isEmpty {
-            let names = conflict.displacedActions
-                .map { hotkeyTitles[$0] ?? $0 }
-                .joined(separator: ", ")
-            parts.append("Displaces \(names) on Save.")
-        }
-        if let system = conflict.systemShortcut {
-            parts.append("Overrides macOS shortcut \(system).")
-        }
-        return parts.joined(separator: " ")
     }
 
     private func flagNames(from flags: NSEvent.ModifierFlags) -> [String] {

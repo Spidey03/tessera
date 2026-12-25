@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import TesseraKit
+import TesseraSystem
 
 // MARK: - Config file models
 
@@ -34,7 +35,7 @@ struct TesseraConfigFile: Codable {
 
 struct LoadedConfig {
     var tesseraConfig: TesseraConfig
-    var bindings: [KeyBinding]
+    var hotkeys: [HotkeyBinding]
 }
 
 // MARK: - Loader
@@ -73,9 +74,9 @@ enum ConfigLoader {
         ConfigErrorStatus.save(configError)
 
         let tesseraConfig = mergeConfig(fileConfig)
-        let bindings = mergeBindings(fileConfig?.hotkeys)
+        let hotkeys = mergeHotkeys(fileConfig?.hotkeys)
 
-        return LoadedConfig(tesseraConfig: tesseraConfig, bindings: bindings)
+        return LoadedConfig(tesseraConfig: tesseraConfig, hotkeys: hotkeys)
     }
 
     // MARK: - Example config
@@ -209,13 +210,9 @@ enum ConfigLoader {
         return mode
     }
 
-    static func defaultBindings() -> [KeyBinding] {
-        HotkeyBindings.defaults.map { loadBinding(from: $0) }
-    }
-
-    /// Resolve a shared hotkey binding to the daemon's CGEvent-matching form.
-    private static func loadBinding(from binding: HotkeyBinding) -> KeyBinding {
-        KeyBinding(keyCode: binding.keyCode, flags: parseFlags(binding.flags), action: binding.action)
+    /// Resolve hotkeys to the form the event tap compares against.
+    static func keyBindings(from hotkeys: [HotkeyBinding]) -> [KeyBinding] {
+        hotkeys.map { KeyBinding(keyCode: $0.keyCode, flags: parseFlags($0.flags), action: $0.action) }
     }
 
     private static func parseFlags(_ strings: [String]) -> CGEventFlags {
@@ -234,7 +231,7 @@ enum ConfigLoader {
         return flags
     }
 
-    private static func mergeBindings(_ hotkeys: [String: HotkeySpec]?) -> [KeyBinding] {
+    private static func mergeHotkeys(_ hotkeys: [String: HotkeySpec]?) -> [HotkeyBinding] {
         if let hotkeys {
             for (action, spec) in hotkeys where HotkeyBindings.normalizedFlags(spec.flags).isEmpty {
                 // Belt-and-suspenders: an override with no modifiers must never
@@ -243,6 +240,5 @@ enum ConfigLoader {
             }
         }
         return HotkeyBindings.merge(defaults: HotkeyBindings.defaults, overrides: hotkeys)
-            .map { loadBinding(from: $0) }
     }
 }
