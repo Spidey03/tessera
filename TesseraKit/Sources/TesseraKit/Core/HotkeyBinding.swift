@@ -43,7 +43,8 @@ public enum HotkeyBindings {
         "tile", "focusLeft", "focusRight", "focusUp", "focusDown",
         "cycleNext", "cyclePrev", "remove", "fullscreen",
         "toggleSplit", "resizeShrink", "resizeGrow", "cycleLayout",
-        "toggleFloat", "quit",
+        "swapLeft", "swapRight", "swapUp", "swapDown",
+        "toggleFloat", "balance", "moveToNextDisplay", "quit",
     ]
 
     /// Built-in bindings. Modifier aliases in `normalizedFlags` are already
@@ -65,7 +66,14 @@ public enum HotkeyBindings {
         HotkeyBinding(action: "resizeGrow", keyCode: 30, flags: ["cmd", "opt"]),  // ]
         HotkeyBinding(action: "cycleLayout", keyCode: 47, flags: ["cmd", "opt"]), // Period
         HotkeyBinding(action: "toggleSplit", keyCode: 49, flags: ["cmd", "opt"]), // Space
+        // Rearranging: the focus keys plus Shift.
+        HotkeyBinding(action: "swapLeft", keyCode: 4, flags: ["cmd", "opt", "shift"]),   // H
+        HotkeyBinding(action: "swapRight", keyCode: 37, flags: ["cmd", "opt", "shift"]), // L
+        HotkeyBinding(action: "swapUp", keyCode: 34, flags: ["cmd", "opt", "shift"]),    // I
+        HotkeyBinding(action: "swapDown", keyCode: 46, flags: ["cmd", "opt", "shift"]),  // M
         HotkeyBinding(action: "toggleFloat", keyCode: 3, flags: ["cmd", "opt", "shift"]), // F
+        HotkeyBinding(action: "balance", keyCode: 11, flags: ["cmd", "opt", "shift"]),   // B
+        HotkeyBinding(action: "moveToNextDisplay", keyCode: 45, flags: ["cmd", "opt", "shift"]), // N
     ]
 
     /// The current action->default combo map (single binding per action;

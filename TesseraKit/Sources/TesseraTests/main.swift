@@ -1494,9 +1494,8 @@ func testHotkeyDefaultCombosAreUnique() throws {
 
 func testHotkeyMergeKeepsSameKeyWithOtherModifiers() throws {
     // The example config written on first run overrides focusLeft with ⌘⌥H.
-    // That must not strip ⌘⌥⇧H from another action.
-    let shifted = HotkeyBinding(action: "swapLeft", keyCode: 4, flags: ["cmd", "opt", "shift"])
-    let merged = HotkeyBindings.merge(defaults: HotkeyBindings.defaults + [shifted],
+    // That must not strip ⌘⌥⇧H from swapLeft.
+    let merged = HotkeyBindings.merge(defaults: HotkeyBindings.defaults,
                                       overrides: ["focusLeft": HotkeySpec(keyCode: 4, flags: ["cmd", "opt"])])
     try assertEqual(HotkeyBindings.activeCombos(merged, action: "swapLeft"), ["⌘⌥⇧H"])
     try assertEqual(HotkeyBindings.activeCombos(merged, action: "focusLeft"), ["⌘⌥H", "⌘⌥K"])
@@ -1585,7 +1584,7 @@ func testHotkeyConflictFlagsSystemShortcut() throws {
     try assertEqual(notSystem.systemShortcut, nil)
 }
 
-// MARK: - Neighbor lookup
+// MARK: - Rearranging (swap, balance, mouse resize)
 
 /// A(left-top) C(left-bottom) B(right) on 1000x1000 without gaps.
 private func threeWindowWorkspace() -> Workspace {
@@ -1605,6 +1604,78 @@ func testNeighborFindsAdjacentWindows() throws {
     try assertEqual(ws.neighborID(of: "C", direction: .right), "B")
     try assertEqual(ws.neighborID(of: "A", direction: .left), nil)
     try assertEqual(ws.neighborID(of: "missing", direction: .left), nil)
+}
+
+func testSwapExchangesTilesAndFocusFollows() throws {
+    for mode in LayoutMode.allCases {
+        let ws = threeWindowWorkspace()
+        ws.applyPreset(mode, orderedIDs: ["A", "C", "B"])
+        ws.focusWindow(id: "A")
+        let (a, b) = (rect(of: "A", in: ws), rect(of: "B", in: ws))
+        try assert(ws.swapWindows("A", "B"))
+        try assertEqual(rect(of: "A", in: ws), b)
+        try assertEqual(rect(of: "B", in: ws), a)
+        try assertEqual(ws.focusedWindowID, "A")
+        try assert(!ws.swapWindows("A", "A"))
+        try assert(!ws.swapWindows("A", "missing"))
+    }
+}
+
+func testSwapSurvivesRebuild() throws {
+    // The daemon rebuilds the tree from order + split states on every tile.
+    let ws = threeWindowWorkspace()
+    ws.moveEdges(of: "B", left: -200)
+    ws.swapWindows("A", "B")
+    let rebuilt = threeWindowWorkspace()
+    rebuilt.applyPreset(.bsp, orderedIDs: ws.getLayout().map(\.0.id))
+    rebuilt.applySplitState(ws.captureSplitState())
+    for id in ["A", "B", "C"] { try assertEqual(rect(of: id, in: rebuilt), rect(of: id, in: ws)) }
+}
+
+func testBalanceGivesEqualShares() throws {
+    // Three windows in a row: a nested vertical split needs 2/3 + 1/2.
+    let ws = Workspace(monitorRect: Rect(x: 0, y: 0, width: 900, height: 100),
+                       config: TesseraConfig(gapSize: 0, outerGap: 0))
+    ws.applyPreset(.bsp, orderedIDs: ["A", "B", "C"])
+    try assert(ws.balance())
+    for (_, r) in ws.getLayout() { try assertEqual(r.width, 300, accuracy: 0.001) }
+    ws.applyPreset(.columns, orderedIDs: ["A", "B"])
+    try assert(!ws.balance(), "columns are always equal")
+}
+
+func testMoveEdgesResizesBorderingSplit() throws {
+    let ws = threeWindowWorkspace()
+    // Dragging B's left edge 100pt left widens B and narrows the left column.
+    try assert(ws.moveEdges(of: "B", left: -100))
+    try assertEqual(rect(of: "B", in: ws)!.width, 600, accuracy: 0.001)
+    try assertEqual(rect(of: "A", in: ws)!.width, 400, accuracy: 0.001)
+    // Dragging A's bottom edge moves only the inner split.
+    try assert(ws.moveEdges(of: "A", bottom: 100))
+    try assertEqual(rect(of: "A", in: ws)!.height, 600, accuracy: 0.001)
+    try assertEqual(rect(of: "B", in: ws)!.height, 1000, accuracy: 0.001)
+    // Screen edges have no split, and ratios stay clamped.
+    try assert(!ws.moveEdges(of: "B", right: 50))
+    ws.moveEdges(of: "B", left: -5000)
+    try assertEqual(rect(of: "A", in: ws)!.width, 200, accuracy: 0.001)
+}
+
+func testWindowAtPoint() throws {
+    let ws = threeWindowWorkspace()
+    try assertEqual(ws.windowID(atX: 10, y: 10), "A")
+    try assertEqual(ws.windowID(atX: 10, y: 990), "C")
+    try assertEqual(ws.windowID(atX: 990, y: 500), "B")
+    try assertEqual(ws.windowID(atX: 2000, y: 500), nil)
+}
+
+func testDragGestureClassification() throws {
+    let old = Rect(x: 100, y: 100, width: 400, height: 300)
+    try assertEqual(DragGesture.classify(from: old, to: old), nil)
+    try assertEqual(DragGesture.classify(from: old, to: Rect(x: 102, y: 101, width: 400, height: 300)), nil)
+    try assertEqual(DragGesture.classify(from: old, to: Rect(x: 300, y: 100, width: 400, height: 300)), .move)
+    try assertEqual(DragGesture.classify(from: old, to: Rect(x: 100, y: 100, width: 450, height: 300)),
+                    .resize(left: 0, right: 50, top: 0, bottom: 0))
+    try assertEqual(DragGesture.classify(from: old, to: Rect(x: 60, y: 100, width: 440, height: 300)),
+                    .resize(left: -40, right: 0, top: 0, bottom: 0))
 }
 
 func testLayoutStateWindowOrderRoundTrips() throws {
@@ -2189,6 +2260,12 @@ let tests: [(String, () throws -> Void)] = [
     ("Default hotkey combos are unique", testHotkeyDefaultCombosAreUnique),
     ("Hotkey merge keeps same key with other modifiers", testHotkeyMergeKeepsSameKeyWithOtherModifiers),
     ("Neighbor lookup finds adjacent windows", testNeighborFindsAdjacentWindows),
+    ("Swap exchanges tiles and focus follows", testSwapExchangesTilesAndFocusFollows),
+    ("Swap survives a tree rebuild", testSwapSurvivesRebuild),
+    ("Balance gives equal shares", testBalanceGivesEqualShares),
+    ("Mouse resize moves the bordering split", testMoveEdgesResizesBorderingSplit),
+    ("Window lookup by point", testWindowAtPoint),
+    ("Drag gesture classification", testDragGestureClassification),
     ("Window order round-trips through state.json", testLayoutStateWindowOrderRoundTrips),
 ]
 

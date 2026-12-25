@@ -59,7 +59,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         "resizeShrink": "Resize split — shrink",
         "resizeGrow": "Resize split — grow",
         "cycleLayout": "Cycle layout",
+        "swapLeft": "Swap window left",
+        "swapRight": "Swap window right",
+        "swapUp": "Swap window up",
+        "swapDown": "Swap window down",
         "toggleFloat": "Toggle float for window",
+        "balance": "Balance window sizes",
+        "moveToNextDisplay": "Move window to next display",
         "quit": "Quit daemon",
     ]
 
