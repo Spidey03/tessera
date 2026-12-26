@@ -3,7 +3,7 @@ class Tessera < Formula
   homepage "https://github.com/Spidey03/tessera"
   url "https://github.com/Spidey03/tessera/releases/download/v0.4.1/tessera-0.4.1.tar.gz"
   version "0.4.1"
-  sha256 "88a081802eab2b62ee10fa2502e299f3504e0f6c70a4d5a07e02f277e91044a6"
+  sha256 "8797c5e6e504f412b41ca691e5b2cec1ac44fbe5ad13076333ac1767ebc2734c"
   license "MIT"
 
   depends_on macos: :sonoma
