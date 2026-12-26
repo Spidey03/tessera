@@ -531,6 +531,18 @@ public final class Workspace: @unchecked Sendable {
         return changed
     }
 
+    /// Grow (or shrink, when negative) a window by `delta` points along one axis:
+    /// `.vertical` splits set widths, `.horizontal` ones heights. Moves its
+    /// right/bottom edge, or the opposite one when it touches the screen edge.
+    /// bsp only.
+    @discardableResult
+    public func resizeWindow(_ id: String, axis: SplitType, by delta: Double) -> Bool {
+        switch axis {
+        case .vertical: moveEdges(of: id, right: delta) || moveEdges(of: id, left: -delta)
+        case .horizontal: moveEdges(of: id, bottom: delta) || moveEdges(of: id, top: -delta)
+        }
+    }
+
     private func nearestSplit(around id: String, axis: SplitType, windowIsFirst: Bool) -> TreeNode? {
         var node = root
         var nearest: TreeNode?

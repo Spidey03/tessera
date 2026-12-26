@@ -18,6 +18,10 @@ final class DaemonControl: NSObject, @unchecked Sendable {
     /// returned token to be kept alive or the observation is silently dropped).
     private var startObserver: NSObjectProtocol?
     private var quitObserver: NSObjectProtocol?
+    private var stateObserver: NSObjectProtocol?
+
+    /// Mode and workspace as last reported by the daemon.
+    private(set) var daemonState = DaemonState()
 
     /// Periodically re-check the PID file so the dot stays accurate between
     /// menu opens / notification delivery.
@@ -47,12 +51,19 @@ final class DaemonControl: NSObject, @unchecked Sendable {
         super.init()
 
         let nc = DistributedNotificationCenter.default()
+        stateObserver = nc.addObserver(forName: Notification.Name(DaemonState.notificationName),
+                                       object: nil, queue: .main) { [weak self] note in
+            self?.daemonState = DaemonState(userInfo: note.userInfo)
+            self?.onStatusChange?()
+        }
         startObserver = nc.addObserver(forName: Self.daemonDidStart, object: nil, queue: .main) { [weak self] _ in
             self?.onStatusChange?()
         }
         quitObserver = nc.addObserver(forName: Self.daemonDidQuit, object: nil, queue: .main) { [weak self] _ in
             self?.onStatusChange?()
         }
+        // The daemon may have been running before this app.
+        send("reportState")
         pollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.onStatusChange?()
         }
@@ -93,11 +104,10 @@ final class DaemonControl: NSObject, @unchecked Sendable {
     // MARK: - Commands
 
     func send(_ action: String) {
-        DistributedNotificationCenter.default().post(
-            name: Self.daemonCommand,
-            object: nil,
-            userInfo: ["action": action]
-        )
+        // Without `deliverImmediately`, delivery may wait while this app is not
+        // in front.
+        DistributedNotificationCenter.default().postNotificationName(
+            Self.daemonCommand, object: nil, userInfo: ["action": action], deliverImmediately: true)
     }
 
     /// Spawn the installed daemon binary as a child of the menu app.

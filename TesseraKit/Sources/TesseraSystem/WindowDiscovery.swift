@@ -11,7 +11,14 @@ public struct WindowDiscovery {
     public static func allWindows() -> [MacWindow] {
         let apps = runningApps()
         let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let onScreenIDs = onScreenWindowNumbers()
+        var onScreenIDs = onScreenWindowNumbers()
+        // While macOS slides between Spaces, windows of both count as on screen.
+        if let visible = SpaceManager.visibleSpaces() {
+            onScreenIDs = onScreenIDs?.filter { number in
+                let spaces = SpaceManager.spaces(ofWindow: number)
+                return spaces.isEmpty || !visible.isDisjoint(with: spaces)
+            }
+        }
         return apps.flatMap { windows(of: $0, frontmostPID: frontmostPID, onScreenIDs: onScreenIDs) }
     }
 
@@ -26,6 +33,21 @@ public struct WindowDiscovery {
         }
         let ids = info.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
         return ids.isEmpty ? nil : Set(ids)
+    }
+
+    /// The focused window of the app in front, by window number.
+    public static func focusedWindowNumber() -> CGWindowID? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        let focused: AXUIElement? = getAttr(element: AXUIElementCreateApplication(app.processIdentifier),
+                                            key: kAXFocusedWindowAttribute)
+        return focused.flatMap(windowNumber)
+    }
+
+    /// Every window that exists, shown or not. Nil when the query fails.
+    public static func existingWindowNumbers() -> Set<CGWindowID>? {
+        guard let info = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]],
+              !info.isEmpty else { return nil }
+        return Set(info.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
     }
 
     public static func runningApps() -> [NSRunningApplication] {

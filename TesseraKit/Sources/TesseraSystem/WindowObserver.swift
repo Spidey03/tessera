@@ -21,6 +21,16 @@ public final class WindowObserver {
     /// Callback fired when the display configuration changes (hotplug, resolution, arrangement).
     public var onScreensChanged: (() -> Void)?
 
+    /// Callback fired when a display shows another macOS Space.
+    public var onSpaceChanged: (() -> Void)?
+
+    /// Callback fired when another app comes to the front.
+    public var onAppActivated: (() -> Void)?
+
+    /// Callback fired when an app quits or is hidden, which makes macOS bring
+    /// another one to the front.
+    public var onAppLeft: (() -> Void)?
+
     /// When true, incoming notifications are suppressed (used during our own layout)
     public var isSuppressed = false
 
@@ -59,6 +69,9 @@ public final class WindowObserver {
             nc.addObserver(self, selector: #selector(visibilityChanged(_:)), name: name, object: nil)
         }
 
+        nc.addObserver(self, selector: #selector(appActivated(_:)),
+                       name: NSWorkspace.didActivateApplicationNotification, object: nil)
+
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged(_:)),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
@@ -87,6 +100,7 @@ public final class WindowObserver {
     }
 
     @objc private func appTerminated(_ note: Notification) {
+        onAppLeft?()
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
         let pid = app.processIdentifier
         if let observer = observers.removeValue(forKey: pid) {
@@ -95,7 +109,13 @@ public final class WindowObserver {
         }
     }
 
+    @objc private func appActivated(_ note: Notification) {
+        onAppActivated?()
+    }
+
     @objc private func visibilityChanged(_ note: Notification) {
+        if note.name == NSWorkspace.didHideApplicationNotification { onAppLeft?() }
+        if note.name == NSWorkspace.activeSpaceDidChangeNotification { onSpaceChanged?() }
         guard !isSuppressed else { return }
         print("[observer] \(note.name.rawValue)")
         scheduleChange(after: debounceInterval)

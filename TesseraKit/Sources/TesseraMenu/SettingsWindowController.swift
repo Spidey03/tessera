@@ -18,63 +18,41 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let animationStaggerField = NSTextField(string: "")
     private let animationCurveButton = NSPopUpButton()
 
-    private let rulesStack = NSStackView()
+    private let rulesStack = FlippedStackView()
     private var ruleRows: [(field: NSTextField, popup: NSPopUpButton)] = []
 
-    private let hotkeyStack = NSStackView()
-    private struct HotkeyRow {
-        let action: String
-        let comboButton: NSButton
-        let resetButton: NSButton
-        let warningLabel: NSTextField
+    enum Pane: Int, CaseIterable {
+        case general, apps, shortcuts
+
+        var title: String {
+            switch self {
+            case .general: "General"
+            case .apps: "Apps"
+            case .shortcuts: "Shortcuts"
+            }
+        }
     }
-    private var hotkeyRows: [HotkeyRow] = []
-    /// Informational conflict notes for rows whose combo was just claimed.
-    /// Cleared on Reset and on any full rebuild (Save / reload).
-    private var hotkeyWarnings: [String: String] = [:]
-    private var hotkeyMonitor: Any?
-    private var recordingAction: String?
+
+    private let paneControl = NSSegmentedControl(labels: Pane.allCases.map(\.title), trackingMode: .selectOne,
+                                                 target: nil, action: nil)
+    private var paneViews: [NSView] = []
+    private let shortcuts: ShortcutsPane
 
     private let statusLabel = NSTextField(labelWithString: "")
     private var appPicker: AppPickerWindowController?
 
-    /// Root column of the settings window. Kept as a property because
-    /// NSVisualEffectView does not derive its `fittingSize` from subviews, so
-    /// the window is sized from this stack (see `padWindowHeight()`).
-    private let rootStack = NSStackView()
-
     private let allRules: [AppTilingRule] = [.normal, .ignore, .float, .sticky]
 
-    private let hotkeyTitles: [String: String] = [
-        "tile": "Tile all windows",
-        "focusLeft": "Focus left / previous",
-        "focusRight": "Focus right / next",
-        "focusUp": "Focus up",
-        "focusDown": "Focus down",
-        "cycleNext": "Cycle next window",
-        "cyclePrev": "Cycle previous window",
-        "remove": "Float focused window (remove)",
-        "fullscreen": "Toggle fullscreen",
-        "toggleSplit": "Toggle split direction",
-        "resizeShrink": "Resize split — shrink",
-        "resizeGrow": "Resize split — grow",
-        "cycleLayout": "Cycle layout",
-        "swapLeft": "Swap window left",
-        "swapRight": "Swap window right",
-        "swapUp": "Swap window up",
-        "swapDown": "Swap window down",
-        "toggleFloat": "Toggle float for window",
-        "balance": "Balance window sizes",
-        "moveToNextDisplay": "Move window to next display",
-        "quit": "Quit daemon",
-    ]
+    /// Width of every row; the window adds 20 pt on each side.
+    static let contentWidth: CGFloat = 500
 
     init(settings: ConfigSettings, daemonControl: DaemonControl) {
         self.settings = settings
         self.daemonControl = daemonControl
+        self.shortcuts = ShortcutsPane(settings: settings, daemonControl: daemonControl)
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 468, height: 640),
+            contentRect: NSRect(x: 0, y: 0, width: Self.contentWidth + 40, height: 600),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -85,24 +63,40 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
         window.contentView = buildContentView()
         window.delegate = self
-        padWindowHeight()
+        shortcuts.onStatus = { [weak self] in self?.statusLabel.stringValue = $0 }
         loadValues()
+        show(.general)
     }
 
     func windowWillClose(_ notification: Notification) {
-        cancelHotkeyRecording()
+        shortcuts.cancelRecording()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
     }
 
-    func showSettings() {
-        window?.center()
-        loadValues()
+    func showSettings(_ pane: Pane? = nil) {
+        // Keep unsaved edits if the window is already open.
+        if window?.isVisible != true {
+            window?.center()
+            settings.reload()
+            loadValues()
+        }
+        if let pane { show(pane) }
         window?.orderFrontRegardless()
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func show(_ pane: Pane) {
+        shortcuts.cancelRecording()
+        paneControl.selectedSegment = pane.rawValue
+        for (index, view) in paneViews.enumerated() { view.isHidden = index != pane.rawValue }
+    }
+
+    @objc private func paneChanged() {
+        Pane(rawValue: paneControl.selectedSegment).map(show)
     }
 
     // MARK: - Layout
@@ -114,12 +108,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         effect.state = .active
         effect.translatesAutoresizingMaskIntoConstraints = false
 
-        let root = rootStack
-        root.orientation = .vertical
-        root.alignment = .leading
-        root.spacing = 10
+        let root = column(spacing: 14)
         root.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 16, right: 20)
-        root.translatesAutoresizingMaskIntoConstraints = false
         effect.addSubview(root)
         NSLayoutConstraint.activate([
             root.topAnchor.constraint(equalTo: effect.topAnchor),
@@ -142,8 +132,57 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         header.spacing = 12
         header.alignment = .centerY
         root.addArrangedSubview(header)
-        root.setCustomSpacing(18, after: header)
 
+        paneControl.target = self
+        paneControl.action = #selector(paneChanged)
+        paneControl.segmentDistribution = .fillEqually
+        paneControl.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
+        root.addArrangedSubview(paneControl)
+
+        paneViews = [generalPane(), appsPane(), shortcuts.view]
+        let panes = NSView()
+        panes.translatesAutoresizingMaskIntoConstraints = false
+        for view in paneViews {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            panes.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.topAnchor.constraint(equalTo: panes.topAnchor),
+                view.leadingAnchor.constraint(equalTo: panes.leadingAnchor),
+                view.trailingAnchor.constraint(equalTo: panes.trailingAnchor),
+                view.bottomAnchor.constraint(lessThanOrEqualTo: panes.bottomAnchor),
+            ])
+        }
+        NSLayoutConstraint.activate([
+            shortcuts.view.bottomAnchor.constraint(equalTo: panes.bottomAnchor),
+            panes.widthAnchor.constraint(equalToConstant: Self.contentWidth),
+        ])
+        root.addArrangedSubview(panes)
+
+        let saveButton = NSButton(title: "Save & Reload", target: self, action: #selector(save))
+        saveButton.keyEquivalent = "\r"
+        saveButton.bezelStyle = .rounded
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.lineBreakMode = .byTruncatingTail
+        let bottom = NSStackView(views: [saveButton, statusLabel])
+        bottom.orientation = .horizontal
+        bottom.spacing = 12
+        bottom.alignment = .centerY
+        root.addArrangedSubview(bottom)
+
+        return effect
+    }
+
+    private func column(spacing: CGFloat) -> NSStackView {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = spacing
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        return stack
+    }
+
+    private func generalPane() -> NSView {
+        let root = column(spacing: 10)
         root.addArrangedSubview(sectionHeader("Tiling"))
 
         root.addArrangedSubview(fieldRow("Gap between windows (px):", gapSizeField))
@@ -170,8 +209,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         root.addArrangedSubview(fieldRow("Stagger (ms):", animationStaggerField))
         let stepsRow = fieldRow("Steps:", animationStepsField)
         root.addArrangedSubview(stepsRow)
-        root.setCustomSpacing(18, after: stepsRow)
+        return root
+    }
 
+    private func appsPane() -> NSView {
+        let root = column(spacing: 10)
         root.addArrangedSubview(sectionHeader("Per-app tiling rules"))
 
         rulesStack.orientation = .vertical
@@ -188,11 +230,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             rulesStack.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             rulesStack.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
             rulesStack.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            // 4 rows at the fixed 22 pt row height + 6 pt spacing, plus the
+            // 10 rows at the fixed 22 pt row height + 6 pt spacing, plus the
             // stack's 4/6 pt insets — an exact multiple of the row pitch, so
             // the list never rests on a half-drawn row.
-            scroll.heightAnchor.constraint(equalToConstant: 122),
-            scroll.widthAnchor.constraint(equalToConstant: 428),
+            scroll.heightAnchor.constraint(equalToConstant: 290),
+            scroll.widthAnchor.constraint(equalToConstant: Self.contentWidth),
         ])
         root.addArrangedSubview(scroll)
 
@@ -203,43 +245,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         rowButtons.orientation = .horizontal
         rowButtons.spacing = 8
         root.addArrangedSubview(rowButtons)
-        root.setCustomSpacing(18, after: rowButtons)
-
-        root.addArrangedSubview(sectionHeader("Hotkeys"))
-
-        hotkeyStack.orientation = .vertical
-        hotkeyStack.alignment = .leading
-        hotkeyStack.spacing = 4
-        hotkeyStack.edgeInsets = NSEdgeInsets(top: 4, left: 6, bottom: 6, right: 6)
-        hotkeyStack.translatesAutoresizingMaskIntoConstraints = false
-        let hotkeyScroll = NSScrollView()
-        hotkeyScroll.documentView = hotkeyStack
-        hotkeyScroll.hasVerticalScroller = true
-        hotkeyScroll.hasHorizontalScroller = false
-        hotkeyScroll.borderType = .bezelBorder
-        NSLayoutConstraint.activate([
-            hotkeyStack.leadingAnchor.constraint(equalTo: hotkeyScroll.contentView.leadingAnchor),
-            hotkeyStack.topAnchor.constraint(equalTo: hotkeyScroll.contentView.topAnchor),
-            hotkeyStack.widthAnchor.constraint(equalTo: hotkeyScroll.contentView.widthAnchor),
-            // 9 rows at the fixed 20 pt row height + 4 pt spacing, plus insets.
-            hotkeyScroll.heightAnchor.constraint(equalToConstant: 226),
-            hotkeyScroll.widthAnchor.constraint(equalToConstant: 428),
-        ])
-        root.addArrangedSubview(hotkeyScroll)
-        root.setCustomSpacing(14, after: hotkeyScroll)
-
-        let saveButton = NSButton(title: "Save & Reload", target: self, action: #selector(save))
-        saveButton.keyEquivalent = "\r"
-        saveButton.bezelStyle = .rounded
-        statusLabel.textColor = .secondaryLabelColor
-        statusLabel.lineBreakMode = .byTruncatingTail
-        let bottom = NSStackView(views: [saveButton, statusLabel])
-        bottom.orientation = .horizontal
-        bottom.spacing = 12
-        bottom.alignment = .centerY
-        root.addArrangedSubview(bottom)
-
-        return effect
+        return root
     }
 
     /// Rounded capsule behind a section title.
@@ -266,7 +272,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         row.spacing = 8
         row.alignment = .centerY
         row.translatesAutoresizingMaskIntoConstraints = false
-        row.widthAnchor.constraint(equalToConstant: 428).isActive = true
+        row.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
         return row
     }
 
@@ -286,7 +292,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         row.spacing = 8
         row.alignment = .centerY
         row.translatesAutoresizingMaskIntoConstraints = false
-        row.widthAnchor.constraint(equalToConstant: 428).isActive = true
+        row.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
         return row
     }
 
@@ -294,15 +300,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private func checkboxRow(_ check: NSButton) -> NSView {
         check.font = NSFont.systemFont(ofSize: 13)
         check.translatesAutoresizingMaskIntoConstraints = false
-        check.widthAnchor.constraint(equalToConstant: 428).isActive = true
+        check.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
         return check
-    }
-
-    /// Grow the window to fit content after building (auto layout has no fixed height).
-    private func padWindowHeight() {
-        window?.layoutIfNeeded()
-        let fitting = rootStack.fittingSize
-        window?.setContentSize(NSSize(width: max(468, fitting.width), height: fitting.height + 4))
     }
 
     // MARK: - Data <-> UI
@@ -317,161 +316,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         animationStaggerField.stringValue = String(format: "%.0f", settings.animationStagger * 1000)
         animationCurveButton.selectItem(withTitle: settings.animationCurve.displayName)
 
+        for view in rulesStack.arrangedSubviews { view.removeFromSuperview() }
+        ruleRows = []
         for (bundleID, rule) in settings.appRules.sorted(by: { $0.key < $1.key }) {
             addRuleRow(bundleID: bundleID, rule: rule)
         }
         if ruleRows.isEmpty {
             addRuleRow(bundleID: "", rule: .normal)
         }
-        rebuildHotkeyRows()
-        statusLabel.stringValue = ""
-    }
-
-    // MARK: - Hotkeys
-
-    private func mergedHotkeys() -> [HotkeyBinding] {
-        HotkeyBindings.merge(defaults: HotkeyBindings.defaults, overrides: settings.hotkeys)
-    }
-
-    private func effectiveCombo(for action: String) -> String {
-        let combos = HotkeyBindings.activeCombos(mergedHotkeys(), action: action)
-        return combos.isEmpty ? "—" : combos.joined(separator: ", ")
-    }
-
-    private func rebuildHotkeyRows() {
-        for subview in hotkeyStack.arrangedSubviews {
-            hotkeyStack.removeArrangedSubview(subview)
-        }
-        hotkeyRows = []
-        cancelHotkeyRecording()
-        hotkeyWarnings = [:]
-        for action in HotkeyBindings.canonicalActions {
-            let title = NSTextField(labelWithString: hotkeyTitles[action] ?? action)
-            title.font = NSFont.systemFont(ofSize: 12)
-            title.widthAnchor.constraint(equalToConstant: 190).isActive = true
-
-            let comboButton = NSButton(title: effectiveCombo(for: action), target: self,
-                                       action: #selector(recordHotkey))
-            comboButton.bezelStyle = .rounded
-            comboButton.controlSize = .small
-            comboButton.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
-            comboButton.widthAnchor.constraint(equalToConstant: 150).isActive = true
-
-            let resetButton = NSButton(title: "Reset", target: self, action: #selector(resetHotkey))
-            resetButton.bezelStyle = .inline
-            resetButton.controlSize = .small
-            resetButton.widthAnchor.constraint(equalToConstant: 52).isActive = true
-            resetButton.isHidden = settings.hotkeys[action] == nil
-
-            let controls = NSStackView(views: [title, comboButton, resetButton])
-            controls.orientation = .horizontal
-            controls.spacing = 8
-            controls.alignment = .centerY
-            controls.translatesAutoresizingMaskIntoConstraints = false
-            controls.heightAnchor.constraint(equalToConstant: 20).isActive = true
-
-            // Second line under the row; collapsed (hidden) unless a claim
-            // displaced another action or collided with a macOS shortcut.
-            let warningLabel = NSTextField(labelWithString: "")
-            warningLabel.font = NSFont.systemFont(ofSize: 11)
-            warningLabel.textColor = .systemOrange
-            warningLabel.lineBreakMode = .byTruncatingTail
-            warningLabel.isHidden = true
-
-            let row = NSStackView(views: [controls, warningLabel])
-            row.orientation = .vertical
-            row.spacing = 2
-            row.alignment = .leading
-            row.translatesAutoresizingMaskIntoConstraints = false
-            hotkeyStack.addArrangedSubview(row)
-            let hotkeyRow = HotkeyRow(action: action, comboButton: comboButton,
-                                      resetButton: resetButton, warningLabel: warningLabel)
-            hotkeyRows.append(hotkeyRow)
-            refreshHotkeyRow(hotkeyRow)
-        }
-    }
-
-    private func refreshHotkeyRow(_ row: HotkeyRow) {
-        row.comboButton.title = effectiveCombo(for: row.action)
-        row.resetButton.isHidden = settings.hotkeys[row.action] == nil
-        let warning = hotkeyWarnings[row.action] ?? ""
-        row.warningLabel.stringValue = warning
-        row.warningLabel.toolTip = warning
-        row.warningLabel.isHidden = warning.isEmpty
-    }
-
-    @objc private func recordHotkey(_ sender: NSButton) {
-        guard let row = hotkeyRows.first(where: { $0.comboButton === sender }),
-              recordingAction == nil else { return }
-        recordingAction = row.action
-        sender.title = "Press new keys…"
-        statusLabel.stringValue = "Press a key combination (Esc cancels)."
-        hotkeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self = self, self.recordingAction != nil else { return event }
-            if event.keyCode == 53 { // Esc
-                self.cancelHotkeyRecording()
-                return nil
-            }
-            self.commitHotkey(event)
-            return nil
-        }
-    }
-
-    private func commitHotkey(_ event: NSEvent) {
-        guard let action = recordingAction else { return }
-        let names = flagNames(from: event.modifierFlags)
-        if names.isEmpty {
-            statusLabel.stringValue = "Hotkeys need a modifier (Cmd, Opt, Ctrl or Shift)."
-            cancelHotkeyRecording()
-            return
-        }
-        let spec = HotkeySpec(keyCode: UInt16(event.keyCode), flags: names)
-
-        let conflict = HotkeyConflicts.check(action: action, keyCode: spec.keyCode,
-                                             flags: names, against: mergedHotkeys())
-        // Exact combo already bound to another action: refuse, as before.
-        if let existing = conflict.refusedBy {
-            // Cancel first: cancelHotkeyRecording() clears the status line.
-            cancelHotkeyRecording()
-            statusLabel.stringValue = "\(existing.action) already uses \(existing.display)."
-            return
-        }
-        // System shortcuts: warn, but apply.
-        settings.hotkeys[action] = spec
-        hotkeyWarnings[action] = conflict.systemShortcut.map { "Overrides macOS shortcut \($0)." }
-        cancelHotkeyRecording()
-        for row in hotkeyRows {
-            refreshHotkeyRow(row)
-        }
-    }
-
-    private func flagNames(from flags: NSEvent.ModifierFlags) -> [String] {
-        var names: [String] = []
-        if flags.contains(.command) { names.append("cmd") }
-        if flags.contains(.option) { names.append("opt") }
-        if flags.contains(.control) { names.append("ctrl") }
-        if flags.contains(.shift) { names.append("shift") }
-        if flags.contains(.function) { names.append("fn") }
-        if flags.contains(.capsLock) { names.append("caps") }
-        return names
-    }
-
-    @objc private func resetHotkey(_ sender: NSButton) {
-        guard let row = hotkeyRows.first(where: { $0.resetButton === sender }) else { return }
-        settings.hotkeys[row.action] = nil
-        hotkeyWarnings[row.action] = nil
-        refreshHotkeyRow(row)
-    }
-
-    private func cancelHotkeyRecording() {
-        recordingAction = nil
-        if let monitor = hotkeyMonitor {
-            NSEvent.removeMonitor(monitor)
-        }
-        hotkeyMonitor = nil
-        for row in hotkeyRows {
-            row.comboButton.title = effectiveCombo(for: row.action)
-        }
+        shortcuts.reload()
         statusLabel.stringValue = ""
     }
 
@@ -479,7 +332,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let field = NSTextField(string: bundleID)
         field.placeholderString = "com.example.app"
         let input = RoundedTextInput(wrapping: field)
-        input.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        input.widthAnchor.constraint(equalToConstant: 300).isActive = true
 
         let popup = NSPopUpButton()
         for r in allRules {
@@ -523,7 +376,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         guard ruleRows.indices.contains(sender.tag) else { return }
         let removed = rulesStack.arrangedSubviews[sender.tag]
         ruleRows.remove(at: sender.tag)
-        rulesStack.removeArrangedSubview(removed)
+        removed.removeFromSuperview()
         for i in 0..<ruleRows.count {
             if let button = rulesStack.arrangedSubviews[i].subviews.compactMap({ $0 as? NSButton }).first {
                 button.tag = i
@@ -535,6 +388,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Save
 
     @objc private func save() {
+        shortcuts.cancelRecording()
         guard let gap = Double(gapSizeField.stringValue.trimmingCharacters(in: .whitespaces)),
               let outer = Double(outerGapField.stringValue.trimmingCharacters(in: .whitespaces)),
               let steps = Int(animationStepsField.stringValue.trimmingCharacters(in: .whitespaces)),

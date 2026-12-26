@@ -6,11 +6,11 @@ import TesseraKit
 ///
 /// Loads the file (or `TesseraConfig()` defaults if absent), edits the
 /// keys this UI knows about, and writes the file back while preserving
-/// every key the UI does not edit (`hotkeys`, `excludedSubroles`,
-/// `multiMonitor`, `floatingApps`, ...).
+/// every key the UI does not edit (`excludedSubroles`, `multiMonitor`,
+/// `floatingApps`, ...).
 final class ConfigSettings {
     private let configURL: URL
-    private var dict: [String: Any]
+    private var dict: [String: Any] = [:]
     private let defaults = TesseraConfig()
 
     /// One row in the per-app rules editor. `bundleID` empty = row ignored on save.
@@ -26,6 +26,11 @@ final class ConfigSettings {
 
     init(configURL: URL) {
         self.configURL = configURL
+        reload()
+    }
+
+    /// Drop unsaved edits and read the file again.
+    func reload() {
         if let data = try? Data(contentsOf: configURL),
            let object = try? JSONSerialization.jsonObject(with: data),
            let root = object as? [String: Any] {
@@ -109,38 +114,56 @@ final class ConfigSettings {
         }
     }
 
-    /// User-remapped hotkeys keyed by action name (config `"hotkeys"`).
-    /// Reads tolerate malformed/partial entries (a bad row is skipped); an
-    /// action with no override falls back to `HotkeyBindings.defaults`.
-    var hotkeys: [String: HotkeySpec] {
-        get {
-            guard let raw = dict["hotkeys"] as? [String: [String: Any]] else { return [:] }
-            var result: [String: HotkeySpec] = [:]
-            for (action, entry) in raw {
-                guard let keyCode = entry["keyCode"] as? NSNumber,
-                      let flags = entry["flags"] as? [String] else { continue }
-                result[action] = HotkeySpec(keyCode: keyCode.uint16Value, flags: flags)
-            }
-            return result
-        }
+    /// Default hotkeys that the overrides apply on top of.
+    var hotkeyPreset: HotkeyPreset {
+        get { (dict["hotkeyPreset"] as? String).flatMap(HotkeyPreset.init) ?? .tessera }
         set {
-            if newValue.isEmpty {
-                dict.removeValue(forKey: "hotkeys")
-                return
+            let old = hotkeyPreset
+            guard newValue != old else { return }
+            // Real customizations carry over; copies of the old defaults do not.
+            let kept = HotkeyBindings.removingRedundant(hotkeyOverrides(in: .main), of: old)
+            for action in hotkeyOverrides(in: .main).keys where kept[action] == nil {
+                setHotkeyOverride(nil, for: action, in: .main)
             }
-            var raw: [String: [String: Any]] = [:]
-            for (action, spec) in newValue where !action.isEmpty {
-                raw[action] = [
-                    "keyCode": Int(spec.keyCode),
-                    "flags": HotkeyBindings.normalizedFlags(spec.flags),
-                ]
-            }
-            if raw.isEmpty {
-                dict.removeValue(forKey: "hotkeys")
-            } else {
-                dict["hotkeys"] = raw
+            dict["hotkeyPreset"] = newValue.rawValue
+        }
+    }
+
+    /// The bindings the daemon will use with these settings.
+    var hotkeyBindings: [HotkeyBinding] {
+        HotkeyBindings.resolve(preset: hotkeyPreset, hotkeys: hotkeyOverrides(in: .main), modes: [
+            .resize: hotkeyOverrides(in: .resize), .service: hotkeyOverrides(in: .service),
+        ])
+    }
+
+    /// Overrides by action. Malformed entries are skipped, but stay in the file.
+    func hotkeyOverrides(in mode: HotkeyMode) -> [String: HotkeyOverride] {
+        rawOverrides(in: mode).compactMapValues { entry in
+            guard let data = try? JSONSerialization.data(withJSONObject: entry, options: .fragmentsAllowed) else { return nil }
+            return try? JSONDecoder().decode(HotkeyOverride.self, from: data)
+        }
+    }
+
+    /// Nil goes back to the preset's keys.
+    func setHotkeyOverride(_ override: HotkeyOverride?, for action: String, in mode: HotkeyMode) {
+        var raw = rawOverrides(in: mode)
+        raw[action] = override.flatMap { override in
+            (try? JSONEncoder().encode(override)).flatMap {
+                try? JSONSerialization.jsonObject(with: $0, options: .fragmentsAllowed)
             }
         }
+        if mode == .main {
+            dict["hotkeys"] = raw.isEmpty ? nil : raw
+        } else {
+            var modes = dict["modes"] as? [String: Any] ?? [:]
+            modes[mode.rawValue] = raw.isEmpty ? nil : raw
+            dict["modes"] = modes.isEmpty ? nil : modes
+        }
+    }
+
+    private func rawOverrides(in mode: HotkeyMode) -> [String: Any] {
+        let raw = mode == .main ? dict["hotkeys"] : (dict["modes"] as? [String: Any])?[mode.rawValue]
+        return raw as? [String: Any] ?? [:]
     }
 
     @discardableResult

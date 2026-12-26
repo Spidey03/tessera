@@ -43,10 +43,11 @@ public enum HotkeyConflicts {
     public static func check(action: String,
                              keyCode: UInt16,
                              flags: [String],
+                             mode: HotkeyMode = .main,
                              against bindings: [HotkeyBinding]) -> HotkeyConflict {
         let normalized = Set(HotkeyBindings.normalizedFlags(flags))
         let exact = bindings.first {
-            $0.keyCode == keyCode && $0.action != action
+            $0.mode == mode && $0.keyCode == keyCode && $0.action != action
                 && Set(HotkeyBindings.normalizedFlags($0.flags)) == normalized
         }
         let system = systemShortcuts.first {

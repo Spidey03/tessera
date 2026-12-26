@@ -85,7 +85,7 @@ final class RoundedTextInput: RoundedBox {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 }
 
-/// Rounded search field (magnifier glyph + borderless text field) matching the
+/// Rounded search field (borderless, with its own magnifier) matching the
 /// input treatment above.
 @MainActor
 final class RoundedSearchInput: RoundedBox {
@@ -104,18 +104,9 @@ final class RoundedSearchInput: RoundedBox {
         searchField.placeholderString = placeholder
         searchField.usesSingleLineMode = true
 
-        let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
-        icon.contentTintColor = .secondaryLabelColor
-        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
-        icon.translatesAutoresizingMaskIntoConstraints = false
-
-        let row = NSStackView(views: [icon, searchField])
-        row.orientation = .horizontal
-        row.spacing = 4
+        // Stretched to the box's height, the field would draw its text off-center.
+        let row = NSStackView(views: [searchField])
         row.alignment = .centerY
-        row.translatesAutoresizingMaskIntoConstraints = false
-        icon.widthAnchor.constraint(equalToConstant: 14).isActive = true
         setContent(row)
     }
 
@@ -147,4 +138,9 @@ final class SectionChip: RoundedBox {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+}
+
+/// A stack that fills a scroll view from the top.
+final class FlippedStackView: NSStackView {
+    override var isFlipped: Bool { true }
 }

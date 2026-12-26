@@ -32,6 +32,10 @@ struct Tiler {
     /// down and back up, and those resizes trigger the next pass, forever.
     var autoFloated: Set<String> = []
 
+    /// Numbered workspaces. Windows parked on one that is not showing are left
+    /// out of every layout.
+    var workspaces = VirtualWorkspaces()
+
     init(config: TesseraConfig, layoutState: LayoutState = LayoutState()) {
         self.config = config
         self.layoutState = layoutState
@@ -203,7 +207,7 @@ struct Tiler {
         let appRules = config.appRules
 
         return allWindows.filter { w in
-            guard !w.isMinimized else { return false }
+            guard !w.isMinimized, workspaces.parked[w.splitIdentity] == nil else { return false }
 
             // Native fullscreen windows, windows on other Spaces and windows of
             // hidden apps stay out of the layout.

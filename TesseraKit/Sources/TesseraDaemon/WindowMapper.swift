@@ -49,6 +49,8 @@ public struct WindowMapper {
         AXUIElementSetAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, macWin.windowRef)
         // Activate the app to bring it forward
         NSRunningApplication(processIdentifier: macWin.appPID)?.activate()
+        // `activate` is only a request, which macOS may ignore.
+        AXUIElementSetAttributeValue(appElement, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         print("[focus] set focused window: \(macWin.appName) \"\(macWin.title)\"")
         return true
     }

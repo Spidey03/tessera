@@ -28,7 +28,10 @@ struct TesseraConfigFile: Codable {
     var multiMonitor: MultiMonitorConfigFile?
     var appRules: [String: AppTilingRule]?
     var excludedSubroles: [String]?
-    var hotkeys: [String: HotkeySpec]?
+    var hotkeyPreset: String?
+    var hotkeys: [String: HotkeyOverride]?
+    /// Overrides for the keys of a mode: `{"resize": {"balance": "e"}}`.
+    var modes: [String: [String: HotkeyOverride]]?
 }
 
 // MARK: - Loaded config
@@ -74,7 +77,7 @@ enum ConfigLoader {
         ConfigErrorStatus.save(configError)
 
         let tesseraConfig = mergeConfig(fileConfig)
-        let hotkeys = mergeHotkeys(fileConfig?.hotkeys)
+        let hotkeys = resolveHotkeys(fileConfig)
 
         return LoadedConfig(tesseraConfig: tesseraConfig, hotkeys: hotkeys)
     }
@@ -130,20 +133,9 @@ enum ConfigLoader {
                 "multiMonitor": [
                     "focusMode": "withinDisplay",
                 ],
-                "hotkeys": [
-                    "tile": ["keyCode": 36, "flags": ["cmd", "opt"]],
-                    "focusLeft": ["keyCode": 4, "flags": ["cmd", "opt"]],
-                    "focusRight": ["keyCode": 37, "flags": ["cmd", "opt"]],
-                    "remove": ["keyCode": 13, "flags": ["cmd", "opt"]],
-                    "focusUp": ["keyCode": 34, "flags": ["cmd", "opt"]],
-                    "focusDown": ["keyCode": 46, "flags": ["cmd", "opt"]],
-                    "fullscreen": ["keyCode": 3, "flags": ["cmd", "opt"]],
-                    "toggleSplit": ["keyCode": 49, "flags": ["cmd", "opt"]],
-                    "resizeShrink": ["keyCode": 33, "flags": ["cmd", "opt"]],
-                    "resizeGrow": ["keyCode": 30, "flags": ["cmd", "opt"]],
-                    "cycleLayout": ["keyCode": 47, "flags": ["cmd", "opt"]],
-                    "quit": ["keyCode": 12, "flags": ["cmd", "opt", "shift"]],
-                ],
+                // Default keys: tessera (⌘⌥) or aerospace (⌥). Change single ones with
+                // "hotkeys": {"focusLeft": "alt-h", "swapUp": ["alt-k", "alt-up"], "quit": []}
+                "hotkeyPreset": "tessera",
             ]
             if let data = try? JSONSerialization.data(withJSONObject: example, options: [.prettyPrinted, .withoutEscapingSlashes]),
                let json = String(data: data, encoding: .utf8) {
@@ -212,7 +204,7 @@ enum ConfigLoader {
 
     /// Resolve hotkeys to the form the event tap compares against.
     static func keyBindings(from hotkeys: [HotkeyBinding]) -> [KeyBinding] {
-        hotkeys.map { KeyBinding(keyCode: $0.keyCode, flags: parseFlags($0.flags), action: $0.action) }
+        hotkeys.map { KeyBinding(keyCode: $0.keyCode, flags: parseFlags($0.flags), action: $0.action, mode: $0.mode) }
     }
 
     private static func parseFlags(_ strings: [String]) -> CGEventFlags {
@@ -231,14 +223,26 @@ enum ConfigLoader {
         return flags
     }
 
-    private static func mergeHotkeys(_ hotkeys: [String: HotkeySpec]?) -> [HotkeyBinding] {
-        if let hotkeys {
-            for (action, spec) in hotkeys where HotkeyBindings.normalizedFlags(spec.flags).isEmpty {
-                // Belt-and-suspenders: an override with no modifiers must never
-                // become a live binding (it would swallow that key globally).
-                print("[config] WARNING: hotkey '\(action)' has no modifiers (keyCode \(spec.keyCode)) — ignoring override")
+    private static func resolveHotkeys(_ file: TesseraConfigFile?) -> [HotkeyBinding] {
+        var preset = HotkeyPreset.tessera
+        if let raw = file?.hotkeyPreset {
+            if let known = HotkeyPreset(rawValue: raw) {
+                preset = known
+            } else {
+                print("[config] WARNING: unknown hotkeyPreset '\(raw)' — using tessera")
             }
         }
-        return HotkeyBindings.merge(defaults: HotkeyBindings.defaults, overrides: hotkeys)
+        for (action, override) in file?.hotkeys ?? [:] where !override.isUsable(in: .main) {
+            print("[config] WARNING: hotkey '\(action)' has a combo without modifiers — ignoring that combo")
+        }
+        var modes: [HotkeyMode: [String: HotkeyOverride]] = [:]
+        for (name, overrides) in file?.modes ?? [:] {
+            guard let mode = HotkeyMode(rawValue: name), mode != .main else {
+                print("[config] WARNING: unknown mode '\(name)' — expected resize or service")
+                continue
+            }
+            modes[mode] = overrides
+        }
+        return HotkeyBindings.resolve(preset: preset, hotkeys: file?.hotkeys, modes: modes)
     }
 }
