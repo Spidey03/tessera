@@ -11,9 +11,9 @@
 
 ## Why Tessera?
 
-**Per-Display Workspaces** — Each display has its own BSP tree and layout mode. Tessera tiles the windows on each display independently and never switches macOS Spaces.
+**Per-Display Workspaces** — Each display has its own BSP tree and layout mode. Tessera tiles the windows on each display independently.
 
-**Fast Relayouts** — macOS applies a 300-500ms animation every time you switch Spaces. Tessera doesn't switch Spaces. It moves and resizes windows through the Accessibility API; an optional slide animation is configurable in `config.json`.
+**Fast Relayouts** — macOS applies a 300-500ms animation every time you switch Spaces. Tessera's own workspaces don't use Spaces. It moves and resizes windows through the Accessibility API; an optional slide animation is configurable in `config.json`.
 
 **Keyboard-Driven Focus** — Navigate windows with vector math, not tab order. Focus left, right, up, or down relative to your current position in the BSP tree. Every movement is deterministic and instant.
 
@@ -103,7 +103,7 @@ Notes:
 
 **Menu bar companion (default)**
 
-A menu bar status item that shows whether the daemon is running and can drive it without the terminal: tile now, reload config, open the config file / log folder, start/stop the daemon, and toggle start-at-login. `Settings…` (`⌘,`) edits the common `config.json` keys (gaps, animation, focus, per-app tiling rules) and live-reloads the running daemon — keys the UI doesn't edit (hotkeys, `excludedSubroles`, `multiMonitor`) are preserved on save.
+A menu bar status item that shows whether the daemon is running and can drive it without the terminal: tile now, reload config, open the config file / log folder, start/stop the daemon, and toggle start-at-login. `Settings…` (`⌘,`) edits the common `config.json` keys (gaps, animation, focus, per-app tiling rules, shortcuts) and live-reloads the running daemon — keys the UI doesn't edit (`excludedSubroles`, `multiMonitor`) are preserved on save.
 
 - The menu app communicates with the daemon via a DistributedNotificationCenter channel (`TesseraDaemonCommand`) plus a PID file; no elevated permissions needed.
 - The status dot turns green when the daemon is running (gray when stopped).
@@ -239,9 +239,34 @@ pushed, and `scripts/sign_release.sh` adds `appcast.json.sig` and publishes it.
 | `⌘⌥Space` | Toggle split direction (bsp mode) |
 | `⌘⌥[` / `⌘⌥]` | Shrink / grow the focused split (bsp mode) |
 | `⌘⌥.` | Cycle layout on the focused display: bsp → master-stack → columns |
+| `⌘⌥1` … `⌘⌥9` | Go to workspace 1–9 (your macOS Spaces come first) |
+| `⌘⌥⇧1` … `⌘⌥⇧9` | Move the focused window to workspace 1–9 |
+| `⌘⌥⇥` | Back to the previous workspace |
+| `⌘⌥R` | Resize mode: `H`/`L` narrower/wider, `K`/`J` shorter/taller, `B` balance, `Esc` or `⏎` to leave |
+| `⌘⌥;` | Service mode: one command on a plain key, then back (`T` tile, `R` balance, `F` float, `S` split, `L` layout, `N` next display, `C` reload, `Q` quit) |
 | `⌘⌥⇧Q` | Quit daemon |
 
-All hotkeys are remappable. The **Settings** window (menu bar icon → Settings, or `⌘,`) has a **Hotkeys** list: click a combo and press the new keys to change it, or Reset to restore the default. The same overrides live under `"hotkeys"` in `~/.config/tessera/config.json` (`{action: {keyCode, flags}}`). Overriding an action adds its combo and frees that exact combo from whoever else used it; existing aliases of the same action (e.g. `focusLeft` answering to both ⌘⌥H and ⌘⌥K) stay active unless their combo is claimed. ⌘⌥⇧⌃ must match exactly, so the same key can have different actions with and without `⇧`. Changes take effect on Save (daemon reloads live).
+**AeroSpace keys.** Set the preset to AeroSpace in Settings → Shortcuts, or `"hotkeyPreset": "aerospace"` in `config.json`, to use `⌥` instead of `⌘⌥`: `⌥HJKL` focus, `⌥⇧HJKL` swap, `⌥1`–`⌥9` workspaces, `⌥⇧1`–`⌥⇧9` move window, `⌥⇥` previous workspace, `⌥-` / `⌥=` resize, `⌥/` split direction, `⌥,` cycle layout, `⌥R` resize mode, `⌥⇧;` service mode. Those `⌥` combos then no longer type special characters.
+
+**Changing keys.** Settings → **Shortcuts** (`⌘,`) lists every action. Click a combo to replace or remove it, `+` to add another, Reset to go back to the preset. In `config.json`:
+
+```json
+{
+  "hotkeyPreset": "tessera",
+  "hotkeys": {
+    "focusLeft": "alt-h",
+    "swapUp": ["alt-shift-k", "alt-shift-up"],
+    "quit": []
+  },
+  "modes": {
+    "resize": { "resizeWider": ["l", "right"] }
+  }
+}
+```
+
+A string or list replaces the action's keys, and `[]` unbinds it. The older `{"keyCode": 4, "flags": ["cmd", "opt"]}` form still works and adds a combo to the defaults. A combo you assign is taken from whichever action had it. Modifiers must match exactly, so a key can do different things with and without `⇧`.
+
+**Workspaces.** Workspace 1 is your first macOS Space, 2 the second, and so on. Numbers beyond your last Space, up to 9, are Tessera's own: their windows are moved to a screen corner while hidden, so switching has no animation. macOS does not let apps move windows between Spaces, so `⌘⌥⇧1`–`9` only sends windows to Tessera's own workspaces. For the instant, animation-free behavior of AeroSpace on every number, keep a single Space. The menu bar icon shows the current number and the active mode.
 
 ### Command line
 

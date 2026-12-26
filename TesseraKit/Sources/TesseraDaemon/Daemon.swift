@@ -8,15 +8,17 @@ import TesseraSystem
 final class Daemon: @unchecked Sendable {
     var tiler: Tiler
     var hotkeys: [HotkeyBinding] {
-        didSet { bindings = ConfigLoader.keyBindings(from: hotkeys) }
+        didSet { hotkeyDispatcher = HotkeyDispatcher(bindings: ConfigLoader.keyBindings(from: hotkeys)) }
     }
-    private(set) var bindings: [KeyBinding]
+    /// Matches key presses and tracks the active mode.
+    fileprivate var hotkeyDispatcher: HotkeyDispatcher
     let observer: WindowObserver
 
     /// Retained observer token for the DistributedNotificationCenter command channel.
     private var ipcObserver: NSObjectProtocol?
-    /// Retained signal source for graceful SIGTERM handling (launchctl stop).
-    private var termSignalSource: DispatchSourceSignal?
+    /// Retained signal sources for graceful SIGTERM (kill, launchctl stop) and
+    /// SIGINT (Ctrl-C) handling.
+    private var signalSources: [DispatchSourceSignal] = []
 
     /// Persistent BSP workspace state per display
     var currentWorkspaces: [CGDirectDisplayID: Workspace] = [:]
@@ -58,13 +60,31 @@ final class Daemon: @unchecked Sendable {
     /// Frame of every tileable window after the last tile, keyed on
     /// `splitIdentity`. Skips no-op auto-tiles and tells what a drag changed.
     private var lastFrames: [String: CGRect] = [:]
+    /// The parked windows themselves, by `splitIdentity`. Kept because discovery
+    /// does not return minimized windows, or those of an app that is busy.
+    var parkedWindows: [String: MacWindow] = [:]
+    /// Until then, an app coming to the front is a side effect of a workspace
+    /// switch or of an app going away, not the user asking for that app.
+    var followSuspendedUntil: Date = .distantPast
+    /// The Space each display was on when last looked at.
+    var lastSpaces: [CGDirectDisplayID: Int] = [:]
+    /// A virtual workspace to show once its Space is reached.
+    var pendingWorkspace: (space: Int, id: WorkspaceID, focusing: String?)?
+    /// Counts focus changes made by workspace switches, to drop outdated retries.
+    var focusRequest = 0
+    /// See `activeEmptyDisplayID`.
+    var emptyDisplayID: CGDirectDisplayID?
+    /// Takes the keyboard on empty workspaces. Created in `run`.
+    var keyboardSink: KeyboardSink?
+    /// Last state sent to the menu app.
+    private var publishedState: DaemonState?
     /// Where per-display layout overrides are persisted (state.json).
     private let layoutStateURL: URL
 
     init(tiler: Tiler, hotkeys: [HotkeyBinding], layoutStateURL: URL = ConfigLoader.statePath) {
         self.tiler = tiler
         self.hotkeys = hotkeys
-        self.bindings = ConfigLoader.keyBindings(from: hotkeys)
+        self.hotkeyDispatcher = HotkeyDispatcher(bindings: ConfigLoader.keyBindings(from: hotkeys))
         self.observer = WindowObserver(debounce: 0.05, dragDebounce: 0.25)
         self.layoutStateURL = layoutStateURL
         self.savedFloatRects = tiler.layoutState.floatRects
@@ -75,6 +95,16 @@ final class Daemon: @unchecked Sendable {
         print("Daemon PID: \(pid)")
         print("AX trusted: \(AXIsProcessTrusted())")
         print()
+
+        MainActor.assumeIsolated {
+            // No Dock icon. Only the keyboard sink needs an application object.
+            NSApplication.shared.setActivationPolicy(.accessory)
+            let sink = KeyboardSink()
+            // ⌘Tab to the app that was already in front activates nothing, but
+            // it does take the keyboard back.
+            sink.onRelease = { [weak self] in self?.followActivatedApp() }
+            keyboardSink = sink
+        }
 
         _ = checkPermissions()
 
@@ -103,8 +133,15 @@ final class Daemon: @unchecked Sendable {
                 return
             }
             print("[screens] display configuration changed — re-tiling")
+            self.updateWorkspacesForScreens()
             self.tileWithSuppression()
         }
+        observer.onSpaceChanged = { [weak self] in self?.handleSpaceChange() }
+        for display in ScreenManager.displays {
+            lastSpaces[display.id] = SpaceManager.spaces(on: display.id).current
+        }
+        observer.onAppActivated = { [weak self] in self?.followActivatedApp() }
+        observer.onAppLeft = { [weak self] in self?.followSuspendedUntil = Date().addingTimeInterval(0.5) }
         observer.start()
         print("AX observer started.")
 
@@ -123,7 +160,7 @@ final class Daemon: @unchecked Sendable {
         }
         print("Listening for keyDown events...")
 
-        CFRunLoopRun()
+        MainActor.assumeIsolated { NSApplication.shared.run() }
     }
 
     // MARK: - IPC (DistributedNotificationCenter)
@@ -135,8 +172,18 @@ final class Daemon: @unchecked Sendable {
         ipcObserver = nc.addObserver(forName: .tesseraCommand, object: nil, queue: .main) { [weak self] note in
             guard let self else { return }
             guard let action = note.userInfo?["action"] as? String else { return }
-            print("[ipc] command: \(action)")
-            self.handleAction(action)
+            switch action {
+            // Between the menu app and the daemon only, so not in `handleAction`.
+            case "reportState":
+                self.publishState(force: true)
+            case "pauseHotkeys":
+                self.hotkeyDispatcher.pausedUntil = Date().addingTimeInterval(HotkeyRecording.timeout)
+            case "resumeHotkeys":
+                self.hotkeyDispatcher.pausedUntil = .distantPast
+            default:
+                print("[ipc] command: \(action)")
+                self.handleAction(action)
+            }
         }
 
         let pid = ProcessInfo.processInfo.processIdentifier
@@ -160,15 +207,29 @@ final class Daemon: @unchecked Sendable {
         try? FileManager.default.removeItem(at: pidFile)
     }
 
-    /// Graceful shutdown on `launchctl stop` / SIGTERM.
+    /// Quit cleanly on SIGTERM and Ctrl-C, so parked windows are put back.
     private func installSignalHandler() {
-        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        source.setEventHandler { [weak self] in
-            print("[signal] SIGTERM received — quitting")
-            self?.handleAction("quit")
+        signalSources = [SIGTERM, SIGINT].map { number in
+            // Otherwise the default action ends the process before the source fires.
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler { [weak self] in
+                print("[signal] \(number == SIGTERM ? "SIGTERM" : "SIGINT") received — quitting")
+                self?.handleAction("quit")
+            }
+            source.resume()
+            return source
         }
-        source.resume()
-        termSignalSource = source
+    }
+
+    /// Tell the menu app which mode and workspace are active, if that changed.
+    func publishState(force: Bool = false) {
+        let workspace = activeDisplayID().flatMap(shownWorkspaceNumber(on:))
+        let state = DaemonState(mode: hotkeyDispatcher.mode, workspace: workspace)
+        guard force || state != publishedState else { return }
+        publishedState = state
+        DistributedNotificationCenter.default().postNotificationName(
+            .tesseraDaemonStateDidChange, object: nil, userInfo: state.userInfo, deliverImmediately: true)
     }
 
     /// Central action dispatch. Called from the event tap (hotkeys) and from
@@ -219,12 +280,30 @@ final class Daemon: @unchecked Sendable {
             resizeSplit(delta: -tiler.config.splitResizeStep)
         case "cycleLayout", "cycle-layout":
             cycleLayout()
+        case "resizeNarrower":
+            resizeFocused(.vertical, grow: false)
+        case "resizeWider":
+            resizeFocused(.vertical, grow: true)
+        case "resizeShorter":
+            resizeFocused(.horizontal, grow: false)
+        case "resizeTaller":
+            resizeFocused(.horizontal, grow: true)
+        case "previousWorkspace":
+            switchToPreviousWorkspace()
+        case let action where VirtualWorkspaces.number(in: action, prefix: "workspace") != nil:
+            switchWorkspace(to: VirtualWorkspaces.number(in: action, prefix: "workspace")!)
+        case let action where VirtualWorkspaces.number(in: action, prefix: "moveToWorkspace") != nil:
+            moveFocusedWindow(toWorkspace: VirtualWorkspaces.number(in: action, prefix: "moveToWorkspace")!)
+        case let action where HotkeyMode.target(of: action) != nil:
+            hotkeyDispatcher.mode = HotkeyMode.target(of: action)!
+            publishState()
         case let action where action.hasPrefix("setLayout:"):
             setLayout(String(action.dropFirst("setLayout:".count)))
         case "reload", "reloadConfig":
             reloadConfig()
         case "quit":
             print("[quit] Quitting Tessera daemon.")
+            unparkAllWindows()
             stopIPCLifecycle()
             exit(0)
         default:
@@ -239,9 +318,10 @@ final class Daemon: @unchecked Sendable {
         print("[reload] reloading config from disk")
         let loaded = ConfigLoader.load()
         let layoutState = LayoutStateStore.load(from: layoutStateURL)
-        let floatOverrides = tiler.floatOverrides
+        let old = tiler
         tiler = Tiler(config: loaded.tesseraConfig, layoutState: layoutState)
-        tiler.floatOverrides = floatOverrides
+        tiler.floatOverrides = old.floatOverrides
+        tiler.workspaces = old.workspaces
         hotkeys = loaded.hotkeys
         print("[reload] config reloaded — re-tiling (persisted layout overrides kept)")
         tileWithSuppression()
@@ -296,7 +376,11 @@ final class Daemon: @unchecked Sendable {
         if !afterCooldown || !sameWindows || wasDragging { cooldownRetiles = 0 }
 
         print("[auto-tile] windows changed\(afterCooldown ? " during cooldown" : "") — tiling")
+        let closed = lastFrames.first { frames[$0.key] == nil }?.value
         tileWithSuppression()
+        if let closed, let display = ScreenManager.display(containing: closed) {
+            refocusIfParkedWindowHasFocus(on: display.id)
+        }
     }
 
     private func waitForMouseUp() {
@@ -348,7 +432,9 @@ final class Daemon: @unchecked Sendable {
     ///
     /// - Parameter glideAll: animate every window that moves, not just the ones
     ///   the trigger nominates.
-    func tileWithSuppression(glideAll: Bool = false) {
+    /// - Parameter restoring: layouts for displays that just switched workspace,
+    ///   used instead of the layout they had until now. Nothing glides then.
+    func tileWithSuppression(glideAll: Bool = false, restoring: [CGDirectDisplayID: WorkspaceMemory] = [:]) {
         observer.isSuppressed = true
         animationGeneration += 1
 
@@ -364,8 +450,9 @@ final class Daemon: @unchecked Sendable {
 
         let results: [CGDirectDisplayID: DisplayTileResult]
         if didRestoreLayout {
-            results = tiler.tileAllWindows(previousOrderKeys: previousLayoutOrderKeys(),
-                                           previousSplitStates: previousSplitStatesByDisplay())
+            results = tiler.tileAllWindows(
+                previousOrderKeys: previousLayoutOrderKeys().merging(restoring.mapValues(\.order)) { $1 },
+                previousSplitStates: previousSplitStatesByDisplay().merging(restoring.mapValues(\.splitStates)) { $1 })
         } else {
             // First tile of this run: rebuild the previous run's layout. Window
             // numbers do not outlive a restart, so state.json is title-based.
@@ -412,7 +499,7 @@ final class Daemon: @unchecked Sendable {
             // this display's windows rather than intersecting the sets
             // directly.
             let nominatedIDs = Set(result.mapper.allWindows
-                .filter { glideAll || analysis.animated.contains($0.stableID) }
+                .filter { restoring.isEmpty && (glideAll || analysis.animated.contains($0.stableID)) }
                 .map(\.id))
             animatedTargetCount += placeWindows(
                 displayID: displayID,
@@ -439,6 +526,21 @@ final class Daemon: @unchecked Sendable {
         // one to start — using animationDuration alone would clear the cooldown
         // while the tail of the animation is still in flight.
         holdCooldown(animatedWindowCount: animatedTargetCount)
+        // A window opened on the empty workspace.
+        if let emptyDisplayID, currentMappers[emptyDisplayID] != nil { releaseKeyboard() }
+        publishState()
+    }
+
+    /// The layout and focus of the workspace a display is showing, to restore
+    /// when the user comes back to it.
+    func workspaceMemory(of displayID: CGDirectDisplayID) -> WorkspaceMemory {
+        let focused = currentMappers[displayID].flatMap { mapper in
+            (findFocusedMapperWindow(in: mapper) ?? currentWorkspaces[displayID]?.focusedWindowID)
+                .flatMap { mapper.window(withID: $0)?.splitIdentity }
+        }
+        return WorkspaceMemory(order: previousLayoutOrderKeys()[displayID] ?? [],
+                               splitStates: previousSplitStatesByDisplay()[displayID] ?? [:],
+                               focused: focused)
     }
 
     /// Each display's current layout order: for every tiled
@@ -657,7 +759,9 @@ final class Daemon: @unchecked Sendable {
                   tiler.floatOverrides[win.splitIdentity] == nil else { continue }
             if let savedRect = restorableFloatRect(for: win) {
                 mapper.place(id: win.id, rect: savedRect)
-            } else if newlyFloated.contains(win.id) || win.bundleID.map(centeredApps.contains) == true {
+            } else if newlyFloated.contains(win.id) || win.bundleID.map(centeredApps.contains) == true
+                        // Left parked by a daemon that did not quit cleanly.
+                        || ScreenManager.display(containing: win.frame) == nil {
                 mapper.centerOnScreen(id: win.id, screenRect: screenRect, staggerIndex: staggerIndex)
                 staggerIndex += 1
             }
@@ -701,14 +805,15 @@ final class Daemon: @unchecked Sendable {
 
     /// The display whose BSP tree contains the currently focused window.
     /// Falls back to the main display when nothing is focused.
-    private func activeDisplayID() -> CGDirectDisplayID? {
+    func activeDisplayID() -> CGDirectDisplayID? {
+        if let displayID = activeEmptyDisplayID() { return displayID }
         for (id, mapper) in currentMappers where findFocusedMapperWindow(in: mapper) != nil {
             return id
         }
         return ScreenManager.mainDisplayID
     }
 
-    private func screenRect(for displayID: CGDirectDisplayID) -> Rect {
+    func screenRect(for displayID: CGDirectDisplayID) -> Rect {
         ScreenManager.display(byID: displayID)?.rect
             ?? Rect(x: 0, y: 0, width: 1920, height: 1080)
     }
@@ -732,7 +837,7 @@ final class Daemon: @unchecked Sendable {
     /// window that really has it (a click or ⌘Tab moves focus without telling
     /// the tree). `focusedID` may be a floating window; nil when no managed
     /// window is focused.
-    private func activeContext(_ tag: String) -> (displayID: CGDirectDisplayID, ws: Workspace, mapper: WindowMapper, focusedID: String?)? {
+    func activeContext(_ tag: String) -> (displayID: CGDirectDisplayID, ws: Workspace, mapper: WindowMapper, focusedID: String?)? {
         guard let displayID = activeDisplayID(),
               let ws = currentWorkspaces[displayID],
               let mapper = currentMappers[displayID] else {
@@ -855,6 +960,7 @@ final class Daemon: @unchecked Sendable {
             if self.screensChangePending {
                 self.screensChangePending = false
                 print("[screens] display configuration changed during cooldown — re-tiling")
+                self.updateWorkspacesForScreens()
                 self.tileWithSuppression()
                 return
             }
@@ -934,6 +1040,19 @@ final class Daemon: @unchecked Sendable {
         }
         applyTreeChange(displayID: displayID)
         print("[split] resized split by \(delta) on display \(displayID)")
+    }
+
+    /// Change the focused window's width (`.vertical`) or height by half a
+    /// `splitResizeStep` of the screen: small, because the key can be held.
+    func resizeFocused(_ axis: SplitType, grow: Bool) {
+        guard let (displayID, ws, focusedID) = tiledContext("resize") else { return }
+        let rect = screenRect(for: displayID)
+        let step = tiler.config.splitResizeStep / 2 * (axis == .vertical ? rect.width : rect.height)
+        guard ws.resizeWindow(focusedID, axis: axis, by: grow ? step : -step) else {
+            print("[resize] needs bsp mode and a window beside this one")
+            return
+        }
+        applyTreeChange(displayID: displayID)
     }
 
     /// After a workspace tree mutation, recompute the layout and place the windows.
@@ -1070,18 +1189,20 @@ private let eventTapCallback: CGEventTapCallBack = { proxy, type, event, userInf
         return Unmanaged.passUnretained(event)
     }
 
-    for binding in daemon.bindings {
-        guard binding.matches(event: event) else { continue }
-        print("[event] hotkey: \(binding.action)")
-        let action = binding.action
-        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+    let mode = daemon.hotkeyDispatcher.mode
+    let outcome = daemon.hotkeyDispatcher.handle(event)
+    let modeChanged = daemon.hotkeyDispatcher.mode != mode
+    if outcome == .pass { return Unmanaged.passUnretained(event) }
+
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+        if modeChanged { daemon.publishState() }
+        if case let .action(action) = outcome {
+            print("[event] hotkey: \(action)")
             daemon.handleAction(action)
         }
-        CFRunLoopWakeUp(CFRunLoopGetMain())
-        return nil
     }
-
-    return Unmanaged.passUnretained(event)
+    CFRunLoopWakeUp(CFRunLoopGetMain())
+    return nil
 }
 
 // MARK: - IPC notification names
@@ -1093,6 +1214,8 @@ extension Notification.Name {
     static let tesseraDaemonDidStart = Notification.Name("TesseraDaemonDidStart")
     /// Posted by the daemon right before it exits (quit hotkey, quit command, SIGTERM).
     static let tesseraDaemonDidQuit = Notification.Name("TesseraDaemonDidQuit")
+    /// Posted when the mode or workspace changes. userInfo: `DaemonState`.
+    static let tesseraDaemonStateDidChange = Notification.Name(DaemonState.notificationName)
 }
 
 private extension Rect {

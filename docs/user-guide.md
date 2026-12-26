@@ -167,6 +167,7 @@ Open the status-item menu:
 | **Check for Updates…** | Ask GitHub for a newer release now |
 | **Automatically Check for Updates** | Auto-check shortly after launch (default on) |
 | **Settings…** (`⌘,`) | Open the settings window (edits config, live-reloads) |
+| **Keyboard Shortcuts…** | Open the settings window on the Shortcuts tab |
 | **Open Config File…** | Open `~/.config/tessera/config.json` in your editor |
 | **Open Logs Folder** | Reveal the logs folder in Finder |
 | **Quit Tessera** (`⌘Q`) | Quit the menu bar app only (daemon keeps running) |
@@ -248,8 +249,8 @@ launch.
 
 **Settings…** (`⌘,`) in the menu opens a window where you edit the shared
 `config.json` keys: gaps, animation, focus-on-new-window, per-app tiling rules,
-and hotkeys. Saving reloads the running daemon live. Keys the UI does not edit
-(`hotkeys` if untouched, `excludedSubroles`, `multiMonitor`, etc.) are preserved
+and shortcuts. Saving reloads the running daemon live. Keys the UI does not edit
+(`excludedSubroles`, `multiMonitor`, etc.) are preserved
 when you save.
 
 ### The config file
@@ -280,7 +281,9 @@ hand-edit it.)
 | `animationSteps` | `8` | Animation frame count |
 | `animationDuration` | `0.15` | Animation duration in seconds |
 | `multiMonitor` | `{ "focusMode": "withinDisplay" }` | How focus navigation behaves across displays |
-| `hotkeys` | defaults below | Per-action override: `{ "action": { "keyCode": <int>, "flags": ["cmd", "opt"] } }` — edits via Settings prefer the UI |
+| `hotkeyPreset` | `"tessera"` | Default keys: `"tessera"` (`⌘⌥`) or `"aerospace"` (`⌥`) |
+| `hotkeys` | preset | Keys per action: `"focusLeft": "alt-h"`, a list for several, `[]` for none. The older `{ "keyCode": <int>, "flags": ["cmd", "opt"] }` form adds a combo to the defaults |
+| `modes` | preset | Same, for the keys inside a mode: `{ "resize": { "resizeWider": "right" }, "service": { … } }` |
 
 ### Per-app rules
 
@@ -311,10 +314,59 @@ hand-edit it.)
 | `⌘⌥Space` | Toggle split direction (bsp mode) |
 | `⌘⌥[` / `⌘⌥]` | Shrink / grow the focused split (bsp mode) |
 | `⌘⌥.` | Cycle layout on the focused display: bsp → master-stack → columns |
+| `⌘⌥1` … `⌘⌥9` | Go to workspace 1–9 (your macOS Spaces come first) |
+| `⌘⌥⇧1` … `⌘⌥⇧9` | Move the focused window to workspace 1–9 |
+| `⌘⌥⇥` | Back to the previous workspace |
+| `⌘⌥R` | Resize mode: `H`/`L` narrower/wider, `K`/`J` shorter/taller, `B` balance, `Esc` or `⏎` to leave |
+| `⌘⌥;` | Service mode: one command on a plain key, then back (`T` tile, `R` balance, `F` float, `S` split, `L` layout, `N` next display, `C` reload, `Q` quit) |
 | `⌘⌥⇧Q` | Quit daemon |
 
-All are remappable in **Settings…** → Hotkeys (click a combo and press the new
-keys, or Reset). Overrides are stored under `"hotkeys"` in `config.json`.
+To change them, open **Settings…** → **Shortcuts**: click a combo and press the
+new keys (`⌫` removes it), `+` adds another combo, Reset restores the preset.
+The **Preset** menu switches all defaults between Tessera (`⌘⌥`) and AeroSpace
+(`⌥`, with `⌥HJKL` to focus and `⌥⇧HJKL` to swap). With the AeroSpace preset,
+those `⌥` combos no longer type special characters.
+
+In `config.json`, combos are written like `"alt-shift-h"`. Modifiers are `cmd`,
+`alt`, `ctrl`, `shift` and `fn`; keys are letters, digits, `f1`–`f12`, `left`,
+`right`, `up`, `down`, `enter`, `tab`, `space`, `esc`, `backspace`, `minus`,
+`equal`, `comma`, `period`, `slash`, `semicolon`, `quote`, `backslash`,
+`backtick`, `leftSquareBracket`, `rightSquareBracket`.
+
+### Modes
+
+A mode lets you use plain keys for a while. The menu bar shows which one is
+active, and `Esc` always leaves it. Keys the mode does not use still reach the
+app in front.
+
+- **Resize mode** stays on, so you can press or hold `H` `J` `K` `L` until the
+  size is right (bsp mode only).
+- **Service mode** ends after one command.
+
+### Workspaces
+
+Workspace numbers follow your macOS Spaces: with three Spaces, `⌘⌥1`–`⌘⌥3` go to
+those, in Mission Control order. Tessera uses macOS's own shortcuts for that
+(System Settings → Keyboard → Keyboard Shortcuts → Mission Control). Turn on
+"Switch to Desktop N" to jump straight to a Space; otherwise Tessera steps left
+or right, which needs "Move left/right a space" to be on.
+
+The remaining numbers, up to 9, are Tessera's own workspaces. They appear on the
+Space you are on. While one is hidden, its windows sit in a corner of the
+screen, where a sliver of them stays visible.
+
+- **Moving windows:** `⌘⌥⇧5` sends the focused window to workspace 5 if that is
+  one of Tessera's own. macOS does not let apps move windows between Spaces, so
+  for those you hear a beep; use Mission Control.
+- **Like AeroSpace:** keep a single Space, and workspaces 2–9 are all Tessera's
+  own: instant, and you can move windows to any of them.
+- `⌘Tab` or a Dock click to a hidden window shows its workspace.
+- Each workspace remembers its window order, split sizes and focused window
+  until the daemon quits. The layout mode is per display.
+- Quitting the daemon brings all hidden windows back.
+- Apps with the `ignore` rule stay visible on Tessera's own workspaces.
+- Switching between windows of one app with `` ⌘` `` can focus a hidden window
+  without showing it. Use `⌘Tab` or the workspace keys.
 
 ### Mouse
 
@@ -348,9 +400,6 @@ Tessera tiles only the windows on the Space you are looking at, on each display.
 
 Limitations:
 
-- Split sizes and window order are saved per display, not per Space. After you
-  switch Spaces and come back, custom split sizes on that display reset to
-  50/50.
 - Tessera does not move windows between Spaces. Use Mission Control for that.
 - Supported only with **Displays have separate Spaces** turned on (the macOS
   default), in System Settings → Desktop & Dock.
@@ -374,5 +423,6 @@ Limitations:
 - **You quit the daemon but it starts again.** The menu's **Start at Login** is
   on (agents load at login). Toggle it off if you don't want auto-start, or stop
   only the daemon via **Stop Daemon**.
-- **A hotkey doesn't respond.** Check it under **Settings…** → Hotkeys — another
-  remap may have claimed that key combination.
+- **A hotkey doesn't respond.** Check it under **Settings…** → Shortcuts — another
+  action may have claimed that key combination, or a mode may be active (the
+  menu bar icon shows it; `Esc` leaves it).

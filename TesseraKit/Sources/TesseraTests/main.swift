@@ -1459,7 +1459,7 @@ func testHotkeyMergeIgnoresNoModifierOverride() throws {
     // the default binding stays intact and no bare-key combo is created.
     let merged = HotkeyBindings.merge(
         defaults: HotkeyBindings.defaults,
-        overrides: ["tile": HotkeySpec(keyCode: 8, flags: [])] // 'c', no modifiers
+        overrides: ["tile": .add(HotkeySpec(keyCode: 8, flags: []))] // 'c', no modifiers
     )
     try assertEqual(merged, HotkeyBindings.defaults)
     try assert(merged.contains { $0.action == "tile" && $0.keyCode == 36 })
@@ -1470,7 +1470,7 @@ func testHotkeyMergeOverrideAddsComboAndKeepsAliases() throws {
     // Overriding focusLeft onto ⌘⌥T (17) adds the new combo while the H (4)
     // and K (40) aliases survive; T was otherwise unclaimed so nothing frees.
     let merged = HotkeyBindings.merge(defaults: HotkeyBindings.defaults,
-                                      overrides: ["focusLeft": HotkeySpec(keyCode: 17, flags: ["cmd", "opt"])])
+                                      overrides: ["focusLeft": .add(HotkeySpec(keyCode: 17, flags: ["cmd", "opt"]))])
     try assertEqual(merged.filter { $0.action == "focusLeft" }.count, 3)
     try assert(merged.contains { $0.action == "focusLeft" && $0.keyCode == 17 })
     try assert(merged.contains { $0.action == "focusLeft" && $0.keyCode == 4 })
@@ -1481,7 +1481,7 @@ func testHotkeyMergeOverrideAddsComboAndKeepsAliases() throws {
 func testHotkeyMergeOverrideFreesOnlyTheClaimedKey() throws {
     // Rebind "remove" onto L (37): focusRight loses its L but keeps J (38).
     let merged = HotkeyBindings.merge(defaults: HotkeyBindings.defaults,
-                                      overrides: ["remove": HotkeySpec(keyCode: 37, flags: ["cmd", "opt"])])
+                                      overrides: ["remove": .add(HotkeySpec(keyCode: 37, flags: ["cmd", "opt"]))])
     try assert(merged.contains { $0.action == "remove" && $0.keyCode == 37 })
     try assert(!merged.contains { $0.action == "focusRight" && $0.keyCode == 37 })
     try assert(merged.contains { $0.action == "focusRight" && $0.keyCode == 38 })
@@ -1496,7 +1496,7 @@ func testHotkeyMergeKeepsSameKeyWithOtherModifiers() throws {
     // The example config written on first run overrides focusLeft with ⌘⌥H.
     // That must not strip ⌘⌥⇧H from swapLeft.
     let merged = HotkeyBindings.merge(defaults: HotkeyBindings.defaults,
-                                      overrides: ["focusLeft": HotkeySpec(keyCode: 4, flags: ["cmd", "opt"])])
+                                      overrides: ["focusLeft": .add(HotkeySpec(keyCode: 4, flags: ["cmd", "opt"]))])
     try assertEqual(HotkeyBindings.activeCombos(merged, action: "swapLeft"), ["⌘⌥⇧H"])
     try assertEqual(HotkeyBindings.activeCombos(merged, action: "focusLeft"), ["⌘⌥H", "⌘⌥K"])
 }
@@ -1505,13 +1505,13 @@ func testHotkeyMergeActiveCombos() throws {
     try assertEqual(HotkeyBindings.activeCombos(HotkeyBindings.defaults, action: "focusLeft"), ["⌘⌥H", "⌘⌥K"])
     try assertEqual(HotkeyBindings.activeCombos(HotkeyBindings.defaults, action: "quit"), ["⌘⌥⇧Q"])
     let merged = HotkeyBindings.merge(defaults: HotkeyBindings.defaults,
-                                      overrides: ["focusRight": HotkeySpec(keyCode: 18, flags: ["cmd", "opt"])])
+                                      overrides: ["focusRight": .add(HotkeySpec(keyCode: 18, flags: ["cmd", "opt"]))])
     try assertEqual(HotkeyBindings.activeCombos(merged, action: "focusRight"), ["⌘⌥1", "⌘⌥L", "⌘⌥J"])
 }
 
 func testHotkeyMergePreservesUnknownAction() throws {
     let merged = HotkeyBindings.merge(defaults: HotkeyBindings.defaults,
-                                      overrides: ["shutdown": HotkeySpec(keyCode: 44, flags: ["cmd", "opt"])])
+                                      overrides: ["shutdown": .add(HotkeySpec(keyCode: 44, flags: ["cmd", "opt"]))])
     try assert(merged.contains { $0.action == "shutdown" && $0.keyCode == 44 })
     try assertEqual(merged.count, HotkeyBindings.defaults.count + 1)
 }
@@ -1534,12 +1534,14 @@ func testHotkeyCanonicalActionsCoverDefaults() throws {
     let defaultActions = Set(HotkeyBindings.defaults.map { $0.action })
     let canonical = Set(HotkeyBindings.canonicalActions)
     try assert(defaultActions.isSubset(of: canonical))
-    try assertEqual(canonical, defaultActions) // every action has a default hotkey
+    // Only the four directional resizes have no main-mode key; resize mode has them.
+    try assertEqual(canonical.subtracting(defaultActions),
+                    ["resizeNarrower", "resizeWider", "resizeShorter", "resizeTaller"])
 }
 
 func testHotkeyConflictNoneForFreeCombo() throws {
-    // ⌘⌥⇧7 (keyCode 26) is unused by defaults and not a system shortcut.
-    let conflict = HotkeyConflicts.check(action: "tile", keyCode: 26,
+    // ⌘⌥⇧U (keyCode 32) is unused by defaults and not a system shortcut.
+    let conflict = HotkeyConflicts.check(action: "tile", keyCode: 32,
                                          flags: ["cmd", "opt", "shift"],
                                          against: HotkeyBindings.defaults)
     try assert(conflict.isEmpty, "expected no conflict, got \(conflict)")
@@ -1582,6 +1584,290 @@ func testHotkeyConflictFlagsSystemShortcut() throws {
     let notSystem = HotkeyConflicts.check(action: "tile", keyCode: 21, flags: ["cmd", "opt", "shift"],
                                           against: HotkeyBindings.defaults)
     try assertEqual(notSystem.systemShortcut, nil)
+}
+
+// MARK: - Key combos, presets and overrides
+
+func testKeyComboParsesAndRoundTrips() throws {
+    try assertEqual(HotkeySpec("alt-shift-h"), HotkeySpec(keyCode: 4, flags: ["opt", "shift"]))
+    try assertEqual(HotkeySpec("CMD-Option-leftSquareBracket"), HotkeySpec(keyCode: 33, flags: ["cmd", "opt"]))
+    try assertEqual(HotkeySpec("cmd-["), HotkeySpec("cmd-leftSquareBracket"))
+    try assertEqual(HotkeySpec("esc"), HotkeySpec(keyCode: 53, flags: []))
+    for bad in ["", "alt-", "alt", "hyper-h", "alt-alt-h", "alt-nokey", "h-alt"] {
+        try assertNil(HotkeySpec(bad))
+    }
+    for code in UInt16(0)...127 {
+        let spec = HotkeySpec(keyCode: code, flags: ["cmd", "opt"])
+        try assertEqual(HotkeySpec(spec.configString), spec)
+    }
+}
+
+func testKeyComboFromKeyPressDropsImpliedFlags() throws {
+    try assertEqual(HotkeySpec(pressedKeyCode: 126, flags: ["cmd", "opt", "fn"]), HotkeySpec("cmd-alt-up"))
+    try assertEqual(HotkeySpec(pressedKeyCode: 4, flags: ["opt", "caps"]), HotkeySpec("alt-h"))
+    try assertEqual(HotkeySpec(pressedKeyCode: 4, flags: ["fn"]).flags, ["fn"])
+}
+
+func testHotkeyOverrideDecodesEveryForm() throws {
+    let json = #"{"a": {"keyCode": 4, "flags": ["cmd"]}, "b": "alt-h", "c": ["alt-h", "alt-left"], "d": []}"#
+    let decoded = try JSONDecoder().decode([String: HotkeyOverride].self, from: Data(json.utf8))
+    try assertEqual(decoded["a"], .add(HotkeySpec(keyCode: 4, flags: ["cmd"])))
+    try assertEqual(decoded["b"], .exact([HotkeySpec("alt-h")!]))
+    try assertEqual(decoded["c"], .exact([HotkeySpec("alt-h")!, HotkeySpec("alt-left")!]))
+    try assertEqual(decoded["d"], .exact([]))
+    let again = try JSONDecoder().decode([String: HotkeyOverride].self, from: JSONEncoder().encode(decoded))
+    try assertEqual(again, decoded)
+
+    let bad = ConfigErrorStatus.decode([String: HotkeyOverride].self, from: Data(#"{"tile": "alt-nope"}"#.utf8), path: "x")
+    try assert(bad.error?.message.contains("alt-nope") == true, "the message must name the bad combo: \(bad.error?.message ?? "nil")")
+}
+
+func testExactOverrideReplacesAndUnbinds() throws {
+    let merged = HotkeyBindings.merge(defaults: HotkeyBindings.defaults, overrides: [
+        "focusLeft": .exact([HotkeySpec("alt-h")!]),
+        "quit": .exact([]),
+    ])
+    try assertEqual(HotkeyBindings.activeCombos(merged, action: "focusLeft"), ["⌥H"])
+    try assertEqual(HotkeyBindings.activeCombos(merged, action: "quit"), [])
+    // A combo without modifiers is a mistake, not a request to unbind.
+    let bare = HotkeyBindings.merge(defaults: HotkeyBindings.defaults, overrides: ["quit": .exact([HotkeySpec("q")!])])
+    try assertEqual(bare, HotkeyBindings.defaults)
+}
+
+func testExactOverridesCanTradeKeys() throws {
+    let merged = HotkeyBindings.merge(defaults: HotkeyPreset.aerospace.bindings(in: .main), overrides: [
+        "focusLeft": .exact([HotkeySpec("alt-l")!]), "focusRight": .exact([HotkeySpec("alt-h")!]),
+    ])
+    try assertEqual(HotkeyBindings.activeCombos(merged, action: "focusLeft"), ["⌥L"])
+    try assertEqual(HotkeyBindings.activeCombos(merged, action: "focusRight"), ["⌥H"])
+}
+
+func testPresetsHaveNoDuplicateCombos() throws {
+    for preset in HotkeyPreset.allCases {
+        for mode in HotkeyMode.allCases {
+            let bindings = preset.bindings(in: mode)
+            try assertEqual(Set(bindings.map(\.display)).count, bindings.count)
+            try assert(bindings.allSatisfy { HotkeyBindings.isUsable($0.spec, in: mode) })
+        }
+        for mode in [HotkeyMode.resize, .service] {
+            try assert(preset.bindings(in: .main).contains { HotkeyMode.target(of: $0.action) == mode },
+                       "\(preset) cannot enter \(mode)")
+        }
+    }
+}
+
+func testAerospacePresetUsesItsDocumentedKeys() throws {
+    let bindings = HotkeyBindings.resolve(preset: .aerospace)
+    for (action, combo) in [("focusLeft", "⌥H"), ("focusDown", "⌥J"), ("focusUp", "⌥K"), ("focusRight", "⌥L"),
+                            ("swapDown", "⌥⇧J"), ("workspace3", "⌥3"), ("moveToWorkspace3", "⌥⇧3"),
+                            ("previousWorkspace", "⌥⇥")] {
+        try assertEqual(HotkeyBindings.activeCombos(bindings, action: action), [combo])
+    }
+}
+
+func testModeOverridesStayInTheirMode() throws {
+    let bindings = HotkeyBindings.resolve(preset: .tessera, modes: [.resize: ["resizeWider": .exact([HotkeySpec("right")!])]])
+    try assertEqual(HotkeyBindings.activeCombos(bindings, action: "resizeWider", mode: .resize), ["→"])
+    try assertEqual(bindings.filter { $0.mode != .resize }, HotkeyPreset.tessera.bindings.filter { $0.mode != .resize })
+    // H is taken in resize mode, free in service mode.
+    let taken = HotkeyConflicts.check(action: "tile", keyCode: 4, flags: [], mode: .resize, against: bindings)
+    try assertEqual(taken.refusedBy?.action, "resizeNarrower")
+    try assert(HotkeyConflicts.check(action: "tile", keyCode: 4, flags: [], mode: .service, against: bindings).isEmpty)
+}
+
+func testRedundantOverridesAreDroppedOnPresetSwitch() throws {
+    let kept = HotkeyBindings.removingRedundant([
+        "focusLeft": .add(HotkeySpec(keyCode: 4, flags: ["cmd", "opt"])), // from the old example config
+        "tile": .add(HotkeySpec(keyCode: 17, flags: ["ctrl"])),
+        "quit": .exact([]),
+    ], of: .tessera)
+    try assertEqual(Set(kept.keys), ["tile", "quit"])
+}
+
+func testCatalogCoversEveryAction() throws {
+    let main = HotkeyCatalog.sections.filter { $0.mode == .main }.flatMap(\.actions)
+    try assertEqual(main.sorted(), HotkeyBindings.canonicalActions.sorted())
+    for section in HotkeyCatalog.sections {
+        for action in section.actions { try assertNotEqual(HotkeyCatalog.title(of: action), action) }
+        let bound = Set(HotkeyPreset.tessera.bindings(in: section.mode).map(\.action))
+        if section.mode != .main { try assertEqual(Set(section.actions), bound) }
+    }
+}
+
+// MARK: - Modes (HotkeyDispatcher)
+
+private func keyPress(_ combo: String, isRepeat: Bool = false) -> CGEvent {
+    let spec = HotkeySpec(combo)!
+    let event = CGEvent(keyboardEventSource: nil, virtualKey: spec.keyCode, keyDown: true)!
+    let masks: [String: CGEventFlags] = ["cmd": .maskCommand, "opt": .maskAlternate, "shift": .maskShift, "ctrl": .maskControl]
+    event.flags = CGEventFlags(spec.flags.compactMap { masks[$0] })
+    event.setIntegerValueField(.keyboardEventAutorepeat, value: isRepeat ? 1 : 0)
+    return event
+}
+
+private func makeDispatcher() -> HotkeyDispatcher {
+    HotkeyDispatcher(bindings: HotkeyBindings.resolve(preset: .aerospace).map { binding in
+        var flags: CGEventFlags = []
+        if binding.flags.contains("opt") { flags.insert(.maskAlternate) }
+        if binding.flags.contains("shift") { flags.insert(.maskShift) }
+        return KeyBinding(keyCode: binding.keyCode, flags: flags, action: binding.action, mode: binding.mode)
+    })
+}
+
+func testResizeModeUsesBareKeysUntilExit() throws {
+    var keys = makeDispatcher()
+    try assertEqual(keys.handle(keyPress("h")), .pass)
+    try assertEqual(keys.handle(keyPress("alt-r")), .consumed)
+    try assertEqual(keys.mode, .resize)
+    try assertEqual(keys.handle(keyPress("h")), .action("resizeNarrower"))
+    try assertEqual(keys.handle(keyPress("h", isRepeat: true)), .action("resizeNarrower"))
+    try assertEqual(keys.handle(keyPress("cmd-h")), .pass)
+    try assertEqual(keys.handle(keyPress("alt-h")), .pass) // main keys are off in a mode
+    try assertEqual(keys.handle(keyPress("esc")), .consumed)
+    try assertEqual(keys.mode, .main)
+    try assertEqual(keys.handle(keyPress("esc")), .pass)
+}
+
+func testServiceModeEndsAfterOneCommand() throws {
+    var keys = makeDispatcher()
+    _ = keys.handle(keyPress("alt-shift-semicolon"))
+    try assertEqual(keys.mode, .service)
+    try assertEqual(keys.handle(keyPress("f")), .action("toggleFloat"))
+    try assertEqual(keys.mode, .main)
+    // Still holding F must not type into the app in front.
+    try assertEqual(keys.handle(keyPress("f", isRepeat: true)), .consumed)
+    try assertEqual(keys.handle(keyPress("f")), .pass)
+}
+
+func testModeKeyTogglesAndIgnoresRepeats() throws {
+    var keys = makeDispatcher()
+    _ = keys.handle(keyPress("alt-r"))
+    try assertEqual(keys.handle(keyPress("alt-r", isRepeat: true)), .consumed)
+    try assertEqual(keys.mode, .resize)
+    try assertEqual(keys.handle(keyPress("alt-r")), .consumed)
+    try assertEqual(keys.mode, .main)
+}
+
+func testHeldToggleRunsOnce() throws {
+    var keys = makeDispatcher()
+    try assertEqual(keys.handle(keyPress("alt-tab")), .action("previousWorkspace"))
+    try assertEqual(keys.handle(keyPress("alt-tab", isRepeat: true)), .consumed)
+    try assertEqual(keys.handle(keyPress("alt-h")), .action("focusLeft"))
+    try assertEqual(keys.handle(keyPress("alt-h", isRepeat: true)), .action("focusLeft"))
+}
+
+func testPausedHotkeysComeBackByThemselves() throws {
+    var keys = makeDispatcher()
+    let now = Date()
+    keys.pausedUntil = now.addingTimeInterval(10)
+    try assertEqual(keys.handle(keyPress("alt-h"), now: now), .pass)
+    try assertEqual(keys.handle(keyPress("alt-h"), now: now.addingTimeInterval(11)), .action("focusLeft"))
+}
+
+func testDaemonStateLabelAndRoundTrip() throws {
+    try assertEqual(DaemonState().label, "")
+    try assertEqual(DaemonState(workspace: 2).label, "2")
+    let state = DaemonState(mode: .resize, workspace: 2)
+    try assertEqual(state.label, "2 RESIZE")
+    try assertEqual(DaemonState(userInfo: state.userInfo), state)
+    try assertEqual(DaemonState(userInfo: nil), DaemonState())
+}
+
+// MARK: - Numbered workspaces
+
+private func parkedWindow(_ workspace: WorkspaceID, on display: UInt32 = 1) -> ParkedWindow {
+    ParkedWindow(displayID: display, workspace: workspace, frame: Rect(x: 0, y: 0, width: 100, height: 100))
+}
+
+func testWorkspaceNumbersFollowSpaces() throws {
+    let spaces = [4, 5, 490, 6] // window server IDs, in Mission Control order
+    try assertEqual(WorkspaceID(number: 3, spaces: spaces), .space(490))
+    try assertEqual(WorkspaceID(number: 5, spaces: spaces), .virtual(5))
+    for number in VirtualWorkspaces.numbers {
+        try assertEqual(WorkspaceID(number: number, spaces: spaces).number(spaces: spaces), number)
+    }
+    try assertNil(WorkspaceID.space(99).number(spaces: spaces))
+}
+
+func testWorkspaceSwitchRestoresWindowsAndLayout() throws {
+    var ws = VirtualWorkspaces()
+    try assertEqual(ws.active(on: 1, space: 4), .space(4))
+
+    let memory = WorkspaceMemory(order: ["b", "a"], focused: "a")
+    try assertEqual(ws.activate(.virtual(5), from: .space(4), on: 1, leaving: memory), [:])
+    ws.park("a", parkedWindow(.space(4)))
+    ws.park("b", parkedWindow(.space(4)))
+    ws.park("other", parkedWindow(.virtual(6)))
+    try assertEqual(ws.active(on: 1, space: 4), .virtual(5))
+    try assertEqual(ws.previous(on: 1), .space(4))
+    try assertEqual(ws.active(on: 2, space: 7), .space(7)) // displays are independent
+
+    let back = ws.activate(.space(4), from: .virtual(5), on: 1, leaving: WorkspaceMemory())
+    try assertEqual(Set(back.keys), ["a", "b"])
+    try assertEqual(Set(ws.parked.keys), ["other"])
+    try assertEqual(ws.active(on: 1, space: 4), .space(4))
+    try assertEqual(ws.memory(of: .space(4), on: 1), memory)
+    try assertEqual(ws.previous(on: 1), .virtual(5))
+    // Each Space has its own memory.
+    try assertEqual(ws.memory(of: .space(5), on: 1), WorkspaceMemory())
+}
+
+func testWorkspaceReleasesOrphans() throws {
+    var ws = VirtualWorkspaces()
+    ws.park("lost display", parkedWindow(.virtual(5), on: 2))
+    ws.park("number taken by a new Space", parkedWindow(.virtual(5)))
+    ws.park("fine", parkedWindow(.virtual(6)))
+    ws.park("Space's own", parkedWindow(.space(4)))
+    let released = ws.releaseOrphans(spaceCounts: [1: 5])
+    try assertEqual(Set(released.keys), ["lost display", "number taken by a new Space"])
+    try assertEqual(Set(ws.parked.keys), ["fine", "Space's own"])
+}
+
+func testWorkspaceForgetsClosedWindows() throws {
+    var ws = VirtualWorkspaces()
+    ws.park("a", parkedWindow(.virtual(2)))
+    ws.park("b", parkedWindow(.virtual(2)))
+    ws.forget { $0 == "a" }
+    try assertEqual(Set(ws.parked.keys), ["b"])
+}
+
+func testWorkspaceActionNumbers() throws {
+    try assertEqual(VirtualWorkspaces.number(in: "workspace9", prefix: "workspace"), 9)
+    try assertEqual(VirtualWorkspaces.number(in: "moveToWorkspace2", prefix: "moveToWorkspace"), 2)
+    for bad in ["workspace0", "workspace10", "workspace", "workspacex", "moveToWorkspace2"] {
+        try assertNil(VirtualWorkspaces.number(in: bad, prefix: "workspace"))
+    }
+}
+
+func testParkingAvoidsNeighbouringDisplays() throws {
+    let main = Rect(x: 0, y: 0, width: 1000, height: 800)
+    let right = Rect(x: 1000, y: 0, width: 1000, height: 1200)
+    let alone = ParkingSpot.origin(width: 400, height: 300, on: main, allDisplays: [main])
+    try assertEqual(alone.x, 999)
+    try assertEqual(alone.y, 799)
+    // With a taller display on the right, the window goes to the left corner.
+    let beside = ParkingSpot.origin(width: 400, height: 300, on: main, allDisplays: [main, right])
+    try assertEqual(beside.x, -399)
+    try assertEqual(ParkingSpot.origin(width: 400, height: 300, on: right, allDisplays: [main, right]).x, 1999)
+}
+
+func testParkedWindowReturnsToAVisibleFrame() throws {
+    let display = Rect(x: 0, y: 0, width: 1000, height: 800)
+    let good = Rect(x: 100, y: 100, width: 400, height: 300)
+    try assertEqual(ParkingSpot.returnFrame(good, on: display), good)
+    try assertEqual(ParkingSpot.returnFrame(Rect(x: 2000, y: 100, width: 400, height: 300), on: display),
+                    Rect(x: 300, y: 250, width: 400, height: 300))
+}
+
+func testResizeWindowGrowsFromEitherSide() throws {
+    let ws = threeWindowWorkspace()
+    try assert(ws.resizeWindow("A", axis: .vertical, by: 100))   // has a split on its right
+    try assertEqual(rect(of: "A", in: ws)!.width, 600, accuracy: 0.001)
+    try assert(ws.resizeWindow("B", axis: .vertical, by: 100))   // touches the right screen edge
+    try assertEqual(rect(of: "B", in: ws)!.width, 500, accuracy: 0.001)
+    try assert(ws.resizeWindow("C", axis: .horizontal, by: -100))
+    try assertEqual(rect(of: "C", in: ws)!.height, 400, accuracy: 0.001)
+    try assert(!ws.resizeWindow("B", axis: .horizontal, by: 100), "nothing above or below B")
 }
 
 // MARK: - Rearranging (swap, balance, mouse resize)
@@ -2066,6 +2352,30 @@ func testAutoFloatThresholdConfigParsing() throws {
 }
 
 let tests: [(String, () throws -> Void)] = [
+    ("Key combo parses and round trips", testKeyComboParsesAndRoundTrips),
+    ("Key combo from key press drops implied flags", testKeyComboFromKeyPressDropsImpliedFlags),
+    ("Hotkey override decodes every form", testHotkeyOverrideDecodesEveryForm),
+    ("Exact override replaces and unbinds", testExactOverrideReplacesAndUnbinds),
+    ("Exact overrides can trade keys", testExactOverridesCanTradeKeys),
+    ("Presets have no duplicate combos", testPresetsHaveNoDuplicateCombos),
+    ("Aerospace preset uses its documented keys", testAerospacePresetUsesItsDocumentedKeys),
+    ("Mode overrides stay in their mode", testModeOverridesStayInTheirMode),
+    ("Redundant overrides are dropped on preset switch", testRedundantOverridesAreDroppedOnPresetSwitch),
+    ("Catalog covers every action", testCatalogCoversEveryAction),
+    ("Resize mode uses bare keys until exit", testResizeModeUsesBareKeysUntilExit),
+    ("Service mode ends after one command", testServiceModeEndsAfterOneCommand),
+    ("Mode key toggles and ignores repeats", testModeKeyTogglesAndIgnoresRepeats),
+    ("Held toggle runs once", testHeldToggleRunsOnce),
+    ("Paused hotkeys come back by themselves", testPausedHotkeysComeBackByThemselves),
+    ("Daemon state label and round trip", testDaemonStateLabelAndRoundTrip),
+    ("Workspace switch restores windows and layout", testWorkspaceSwitchRestoresWindowsAndLayout),
+    ("Workspace releases orphans", testWorkspaceReleasesOrphans),
+    ("Workspace numbers follow Spaces", testWorkspaceNumbersFollowSpaces),
+    ("Workspace forgets closed windows", testWorkspaceForgetsClosedWindows),
+    ("Workspace action numbers", testWorkspaceActionNumbers),
+    ("Parking avoids neighbouring displays", testParkingAvoidsNeighbouringDisplays),
+    ("Parked window returns to a visible frame", testParkedWindowReturnsToAVisibleFrame),
+    ("Resize window grows from either side", testResizeWindowGrowsFromEitherSide),
     ("Auto-float stays tiled at or below the threshold", testAutoFloatStaysTiledAtOrBelowThreshold),
     ("Auto-float floats windows above the threshold", testAutoFloatFloatsAboveThreshold),
     ("Auto-float threshold parses and falls back to 5 when out of range", testAutoFloatThresholdConfigParsing),

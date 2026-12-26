@@ -69,9 +69,11 @@ public struct MacWindow {
     /// change constantly) and unique per window. Falls back to `stableID` only when
     /// the lookup failed, in which case duplicate titles are caught by the caller.
     public var splitIdentity: String {
-        if let windowNumber { return "win:\(windowNumber)" }
+        if let windowNumber { return Self.splitIdentity(windowNumber: windowNumber) }
         return stableID
     }
+
+    public static func splitIdentity(windowNumber: CGWindowID) -> String { "win:\(windowNumber)" }
 
     @discardableResult
     public mutating func setPosition(_ point: CGPoint) -> Bool {
