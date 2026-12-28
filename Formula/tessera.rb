@@ -1,8 +1,8 @@
 class Tessera < Formula
   desc "BSP tiling window manager for macOS"
   homepage "https://github.com/Spidey03/tessera"
-  url "https://github.com/Spidey03/tessera/releases/download/v0.4.1/tessera-0.4.1.tar.gz"
-  version "0.4.1"
+  url "https://github.com/Spidey03/tessera/releases/download/v0.5.0/tessera-0.5.0.tar.gz"
+  version "0.5.0"
   sha256 "8797c5e6e504f412b41ca691e5b2cec1ac44fbe5ad13076333ac1767ebc2734c"
   license "MIT"
 

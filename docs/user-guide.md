@@ -64,12 +64,6 @@ Then wire up the login items:
 tessera-install --app /Applications/Tessera.app
 ```
 
-The cask of 0.4.1 does not include `tessera-install`. With that version, run:
-
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Spidey03/tessera/v0.4.1/scripts/tessera-install.sh) --app /Applications/Tessera.app
-```
-
 ### Option C — From source (developers)
 
 ```bash

@@ -156,9 +156,6 @@ tessera-install --app /Applications/Tessera.app
 tessera-install --check
 ```
 
-The cask of 0.4.1 does not include `tessera-install`. With that version, run
-`bash <(curl -fsSL https://raw.githubusercontent.com/Spidey03/tessera/v0.4.1/scripts/tessera-install.sh) --app /Applications/Tessera.app`.
-
 The formula and the cask both point at the same released app, so use
 whichever you prefer, but not both: they install the same commands. A fully **signed, notarized** DMG
 (no Gatekeeper step, one-click grant for `Tessera` itself) is the next release
