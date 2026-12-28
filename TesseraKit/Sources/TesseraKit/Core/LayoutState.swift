@@ -34,7 +34,7 @@ public struct FloatRect: Codable, Sendable, Equatable {
 /// just `displayModes` still decodes, and full state round-trips losslessly.
 public struct LayoutState: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
-        case displayModes, floatRects, splitStates, windowOrders
+        case displayModes, floatRects, splitStates, windowOrders, parkedFrames
     }
 
     /// Layout mode overrides keyed by decimal display ID. Entries not present
@@ -55,14 +55,21 @@ public struct LayoutState: Codable, Sendable, Equatable {
     /// Absolute float frames for windows keyed by `"appName|title"`.
     public var floatRects: [String: FloatRect]
 
+    /// Where windows parked on hidden workspaces belong, keyed by
+    /// `MacWindow.splitIdentity`. Lets the next run put them back if this one
+    /// ends without doing so. Window numbers outlive the daemon, not the windows.
+    public var parkedFrames: [String: FloatRect]
+
     public init(displayModes: [String: LayoutMode] = [:],
                 splitStates: [String: [String: SplitState]] = [:],
                 floatRects: [String: FloatRect] = [:],
-                windowOrders: [String: [String]] = [:]) {
+                windowOrders: [String: [String]] = [:],
+                parkedFrames: [String: FloatRect] = [:]) {
         self.displayModes = displayModes
         self.splitStates = splitStates
         self.floatRects = floatRects
         self.windowOrders = windowOrders
+        self.parkedFrames = parkedFrames
     }
 
     public init(from decoder: Decoder) throws {
@@ -71,6 +78,7 @@ public struct LayoutState: Codable, Sendable, Equatable {
         splitStates = try c.decodeIfPresent([String: [String: SplitState]].self, forKey: .splitStates) ?? [:]
         floatRects = try c.decodeIfPresent([String: FloatRect].self, forKey: .floatRects) ?? [:]
         windowOrders = try c.decodeIfPresent([String: [String]].self, forKey: .windowOrders) ?? [:]
+        parkedFrames = try c.decodeIfPresent([String: FloatRect].self, forKey: .parkedFrames) ?? [:]
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -79,6 +87,7 @@ public struct LayoutState: Codable, Sendable, Equatable {
         try c.encode(splitStates, forKey: .splitStates)
         try c.encode(floatRects, forKey: .floatRects)
         try c.encode(windowOrders, forKey: .windowOrders)
+        try c.encode(parkedFrames, forKey: .parkedFrames)
     }
 
     /// The effective mode for a display: its override, else `fallback`.

@@ -4,7 +4,7 @@ import TesseraKit
 /// `tessera send <action>`: drive the running daemon from a shell or script,
 /// over the same channel the menu bar app uses.
 enum DaemonCommand {
-    static let names: [String] = HotkeyBindings.canonicalActions + ["reload"]
+    static let names: [String] = HotkeyBindings.canonicalActions + ["exitMode", "reload"]
         + LayoutMode.allCases.map { "setLayout:\($0.rawValue)" }
 
     /// Returns the process exit code.

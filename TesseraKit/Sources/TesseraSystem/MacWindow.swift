@@ -1,7 +1,19 @@
 import ApplicationServices
 import Foundation
 
-public struct MacWindow {
+/// A window's accessibility element as a dictionary key. Equal for the same
+/// window across discovery passes, unlike the element's pointer.
+public struct WindowHandle: Hashable, @unchecked Sendable {
+    public let element: AXUIElement
+
+    public init(_ element: AXUIElement) { self.element = element }
+
+    public static func == (lhs: WindowHandle, rhs: WindowHandle) -> Bool { CFEqual(lhs.element, rhs.element) }
+    public func hash(into hasher: inout Hasher) { hasher.combine(CFHash(element)) }
+}
+
+/// `@unchecked`: `AXUIElement` is an immutable handle that may be used from any thread.
+public struct MacWindow: @unchecked Sendable {
     public let windowRef: AXUIElement
     public let appPID: pid_t
     public let appName: String
@@ -45,6 +57,8 @@ public struct MacWindow {
         self.isOnScreen = isOnScreen
     }
 
+    public var ref: WindowHandle { WindowHandle(windowRef) }
+
     public var frame: CGRect {
         CGRect(origin: position, size: size)
     }
@@ -69,9 +83,11 @@ public struct MacWindow {
     /// change constantly) and unique per window. Falls back to `stableID` only when
     /// the lookup failed, in which case duplicate titles are caught by the caller.
     public var splitIdentity: String {
-        if let windowNumber { return "win:\(windowNumber)" }
+        if let windowNumber { return Self.splitIdentity(windowNumber: windowNumber) }
         return stableID
     }
+
+    public static func splitIdentity(windowNumber: CGWindowID) -> String { "win:\(windowNumber)" }
 
     @discardableResult
     public mutating func setPosition(_ point: CGPoint) -> Bool {
@@ -97,6 +113,13 @@ public struct MacWindow {
     public mutating func setFrame(_ frame: CGRect) -> Bool {
         guard setSize(frame.size) else { return false }
         return setPosition(frame.origin)
+    }
+
+    /// Whether the window lets its size be changed. True when unknown.
+    public func isResizable() -> Bool {
+        var settable: DarwinBoolean = true
+        let result = AXUIElementIsAttributeSettable(windowRef, kAXSizeAttribute as CFString, &settable)
+        return result != .success || settable.boolValue
     }
 
     public func actualSize() -> CGSize? {

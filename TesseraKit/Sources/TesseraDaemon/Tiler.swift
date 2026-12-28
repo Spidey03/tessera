@@ -12,7 +12,8 @@ struct DisplayTileResult {
     /// Every window excluded from the BSP tree (config floaters + overflow
     /// floaters) — used to persist their absolute frames for restore on boot.
     let floatedIDs: Set<String>
-    let animationTargets: [String: CGPoint]
+    /// The tile of every tiled window, by `MacWindow.id`.
+    let targets: [String: CGRect]
 }
 
 struct Tiler {
@@ -32,6 +33,10 @@ struct Tiler {
     /// down and back up, and those resizes trigger the next pass, forever.
     var autoFloated: Set<String> = []
 
+    /// Numbered workspaces. Windows parked on one that is not showing are left
+    /// out of every layout.
+    var workspaces = VirtualWorkspaces()
+
     init(config: TesseraConfig, layoutState: LayoutState = LayoutState()) {
         self.config = config
         self.layoutState = layoutState
@@ -49,10 +54,12 @@ struct Tiler {
     /// tiled state, so split weights survive re-tiles.
     /// `identity` is the window identity both are keyed on: `splitIdentity`
     /// between tiles, `stableID` when restoring from disk on boot.
+    /// `resizing`: see `WindowMapper.computeLayout`. No window changes position here.
     /// Returns a per-display result dictionary (empty when no windows).
     @discardableResult
     func tileAllWindows(previousOrderKeys: [CGDirectDisplayID: [String]] = [:],
                         previousSplitStates: [CGDirectDisplayID: [String: SplitState]] = [:],
+                        resizing: Bool,
                         identity: @escaping (MacWindow) -> String = { $0.splitIdentity }) -> [CGDirectDisplayID: DisplayTileResult] {
         let allWindows = WindowDiscovery.allWindows()
         let windows = filterWindows(allWindows)
@@ -105,13 +112,13 @@ struct Tiler {
             )
             results[display.id] = tileDisplay(display, windows: orderedWindows,
                                               splitStates: previousSplitStates[display.id] ?? [:],
-                                              identity: identity)
+                                              resizing: resizing, identity: identity)
         }
         return results
     }
 
     private func tileDisplay(_ display: DisplayInfo, windows: [MacWindow], splitStates: [String: SplitState],
-                             identity: (MacWindow) -> String) -> DisplayTileResult {
+                             resizing: Bool, identity: (MacWindow) -> String) -> DisplayTileResult {
         let screenRect = display.rect
         print("[tiler] screen \(display.name) rect: \(screenRect) — \(windows.count) windows")
 
@@ -138,9 +145,8 @@ struct Tiler {
             print("[tiler]     \(win.id) → \(rect)")
         }
 
-        // Compute layout (resize for overflow detection but don't move windows)
         var (targets, floated) = mapper.computeLayout(layout, screenRect: screenRect,
-                                                      overflowThreshold: config.autoFloatOverflowThreshold)
+                                                      overflowThreshold: config.autoFloatOverflowThreshold, resizing: resizing)
         var allFloated = floated
         var finalTargets = targets
 
@@ -161,7 +167,7 @@ struct Tiler {
             let newLayout = resultWorkspace.getLayout()
             if newLayout.isEmpty { break }
             (targets, floated) = mapper.computeLayout(newLayout, screenRect: screenRect,
-                                                      overflowThreshold: config.autoFloatOverflowThreshold)
+                                                      overflowThreshold: config.autoFloatOverflowThreshold, resizing: resizing)
             finalTargets = targets
             allFloated.formUnion(floated)
         }
@@ -175,7 +181,7 @@ struct Tiler {
             mapper: mapper,
             newlyFloated: allFloated,
             floatedIDs: floaterIDs.union(allFloated),
-            animationTargets: finalTargets
+            targets: finalTargets
         )
     }
 
@@ -203,7 +209,7 @@ struct Tiler {
         let appRules = config.appRules
 
         return allWindows.filter { w in
-            guard !w.isMinimized else { return false }
+            guard !w.isMinimized, workspaces.parked[w.splitIdentity] == nil else { return false }
 
             // Native fullscreen windows, windows on other Spaces and windows of
             // hidden apps stay out of the layout.

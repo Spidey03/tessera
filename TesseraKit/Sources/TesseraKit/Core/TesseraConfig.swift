@@ -43,7 +43,6 @@ public struct TesseraConfig: Sendable, Equatable {
     /// config-provided value replaces the built-in set entirely.
     public var excludedSubroles: [String]
     public var animationEnabled: Bool
-    public var animationSteps: Int
     public var animationDuration: Double
     /// Interpolation shape for window motion. `easeOutQuad` preserves the
     /// historical feel; see `AnimationCurve`.
@@ -69,7 +68,6 @@ public struct TesseraConfig: Sendable, Equatable {
         appRules: [String: AppTilingRule] = [:],
         excludedSubroles: [String] = Array(AXSubrole.excludedDefaults).sorted(),
         animationEnabled: Bool = true,
-        animationSteps: Int = 8,
         animationDuration: Double = 0.15,
         animationCurve: AnimationCurve = .default,
         animationStagger: Double = 0.0,
@@ -89,7 +87,6 @@ public struct TesseraConfig: Sendable, Equatable {
         self.appRules = appRules
         self.excludedSubroles = excludedSubroles
         self.animationEnabled = animationEnabled
-        self.animationSteps = animationSteps
         self.animationDuration = animationDuration
         self.animationCurve = animationCurve
         self.animationStagger = animationStagger
@@ -111,7 +108,6 @@ public struct TesseraConfig: Sendable, Equatable {
             lhs.appRules == rhs.appRules &&
             lhs.excludedSubroles == rhs.excludedSubroles &&
             lhs.animationEnabled == rhs.animationEnabled &&
-            lhs.animationSteps == rhs.animationSteps &&
             lhs.animationDuration == rhs.animationDuration &&
             lhs.animationCurve == rhs.animationCurve &&
             lhs.animationStagger == rhs.animationStagger &&

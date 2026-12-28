@@ -18,7 +18,7 @@
 #   tessera-install --help
 #
 # Options:
-#   --app <path>   App bundle to install (default: App Support, then Cellar)
+#   --app <path>   App bundle to install (default: Cellar, /Applications, App Support)
 #   -h, --help     Show help
 set -euo pipefail
 
@@ -36,8 +36,8 @@ Usage:
   tessera-install --check                 verify the running install
   tessera-install -h, --help              show this help
 
-Locates Tessera.app (--app, then the Homebrew Cellar, then an existing App
-Support install), copies it into place, writes both LaunchAgent plists
+Locates Tessera.app (--app, then the Homebrew Cellar, /Applications, and an
+existing App Support install), copies it into place, writes both LaunchAgent plists
 (com.tessera.menu, com.tessera.tiling), loads them, and prints the one-time
 Accessibility/Input Monitoring grant steps for your terminal.
 EOF
@@ -59,10 +59,11 @@ done
 resolve_app() {
     local candidate
     # Prefer an explicitly-passed bundle, then the Homebrew Cellar artifact,
-    # then an existing App Support install (repo dev flow).
+    # then the cask's app, then an existing App Support install (repo dev flow).
     for candidate in \
         "$APP" \
         "$(command -v brew >/dev/null && brew --prefix tessera 2>/dev/null || true)/libexec/Tessera.app" \
+        "/Applications/Tessera.app" \
         "$BIN_DIR/Tessera.app"
     do
         [ -n "$candidate" ] || continue

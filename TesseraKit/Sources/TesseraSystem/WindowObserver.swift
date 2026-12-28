@@ -21,8 +21,22 @@ public final class WindowObserver {
     /// Callback fired when the display configuration changes (hotplug, resolution, arrangement).
     public var onScreensChanged: (() -> Void)?
 
+    /// Callback fired when a display shows another macOS Space.
+    public var onSpaceChanged: (() -> Void)?
+
+    /// Callback fired when another app comes to the front.
+    public var onAppActivated: (() -> Void)?
+
+    /// Callback fired when an app quits or is hidden, which makes macOS bring
+    /// another one to the front.
+    public var onAppLeft: (() -> Void)?
+
     /// When true, incoming notifications are suppressed (used during our own layout)
     public var isSuppressed = false
+
+    /// When true, windows moving or changing size are not reported (used while
+    /// Tessera glides them). Windows opening and closing still are.
+    public var ignoresMovement = false
 
     private let notificationNames: [String] = [
         kAXWindowCreatedNotification as String,
@@ -59,6 +73,9 @@ public final class WindowObserver {
             nc.addObserver(self, selector: #selector(visibilityChanged(_:)), name: name, object: nil)
         }
 
+        nc.addObserver(self, selector: #selector(appActivated(_:)),
+                       name: NSWorkspace.didActivateApplicationNotification, object: nil)
+
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged(_:)),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
@@ -87,6 +104,7 @@ public final class WindowObserver {
     }
 
     @objc private func appTerminated(_ note: Notification) {
+        onAppLeft?()
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
         let pid = app.processIdentifier
         if let observer = observers.removeValue(forKey: pid) {
@@ -95,7 +113,13 @@ public final class WindowObserver {
         }
     }
 
+    @objc private func appActivated(_ note: Notification) {
+        onAppActivated?()
+    }
+
     @objc private func visibilityChanged(_ note: Notification) {
+        if note.name == NSWorkspace.didHideApplicationNotification { onAppLeft?() }
+        if note.name == NSWorkspace.activeSpaceDidChangeNotification { onSpaceChanged?() }
         guard !isSuppressed else { return }
         print("[observer] \(note.name.rawValue)")
         scheduleChange(after: debounceInterval)
@@ -173,14 +197,15 @@ public final class WindowObserver {
 
     private func handleNotification(element: AXUIElement, notification: CFString) {
         guard !isSuppressed else { return }
+        let name = notification as String
+        let isMovement = name == kAXMovedNotification || name == kAXResizedNotification
+        if isMovement && ignoresMovement { return }
 
         print("[observer] notification: \(notification)")
 
         // Drags fire move/resize events continuously — use a longer debounce so
         // the window settles before re-tiling. Create/destroy stay fast.
-        let name = notification as String
-        let interval: TimeInterval = (name == kAXMovedNotification || name == kAXResizedNotification)
-            ? dragDebounceInterval : debounceInterval
+        let interval: TimeInterval = isMovement ? dragDebounceInterval : debounceInterval
 
         scheduleChange(after: interval)
 

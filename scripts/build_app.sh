@@ -42,6 +42,11 @@ cp "$ROOT_DIR/TesseraKit/.build/release/TesseraMenu" "$MACOS/TesseraMenu"
 cp "$ROOT_DIR/TesseraKit/.build/release/TesseraDaemon" "$MACOS/TesseraDaemon"
 chmod +x "$MACOS/TesseraMenu" "$MACOS/TesseraDaemon"
 cp "$ROOT_DIR/scripts/auth_start.zsh" "$RESOURCES/auth_start.zsh"
+# So the cask, which has only the app, can offer both commands.
+for script in tessera-install tessera-uninstall; do
+    cp "$ROOT_DIR/scripts/$script.sh" "$RESOURCES/$script"
+    chmod +x "$RESOURCES/$script"
+done
 cp "$ROOT_DIR/Resources/Tessera.icns" "$RESOURCES/Tessera.icns"
 
 cat > "$CONTENTS/Info.plist" <<PLIST

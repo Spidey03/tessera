@@ -88,6 +88,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         settingsItem.keyEquivalentModifierMask = [.command]
         settingsItem.target = self
         menu.addItem(settingsItem)
+        let shortcutsItem = NSMenuItem(title: "Keyboard Shortcuts…", action: #selector(openShortcuts), keyEquivalent: "")
+        shortcutsItem.target = self
+        menu.addItem(shortcutsItem)
         let openConfigItem = NSMenuItem(title: "Open Config File…", action: #selector(openConfig), keyEquivalent: "")
         openConfigItem.target = self
         menu.addItem(openConfigItem)
@@ -126,6 +129,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         // state the system's own dimmed treatment in light and dark alike,
         // while leaving the item fully clickable.
         statusItem.button?.appearsDisabled = !running
+        let label = running ? control.daemonState.label : ""
+        statusItem.button?.title = label
+        statusItem.button?.imagePosition = label.isEmpty ? .imageOnly : .imageLeading
+        statusItem.length = label.isEmpty ? TesseraMenuIcon.statusItemLength : NSStatusItem.variableLength
 
         tileItem.isEnabled = running
         reloadItem.isEnabled = running
@@ -184,12 +191,16 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         showSettingsWindow()
     }
 
-    func showSettingsWindow() {
+    @objc private func openShortcuts() {
+        showSettingsWindow(.shortcuts)
+    }
+
+    func showSettingsWindow(_ pane: SettingsWindowController.Pane? = nil) {
         if settingsController == nil {
             let settings = ConfigSettings(configURL: control.configFileURL)
             settingsController = SettingsWindowController(settings: settings, daemonControl: control)
         }
-        settingsController?.showSettings()
+        settingsController?.showSettings(pane)
     }
 
     @objc private func openLogs() {

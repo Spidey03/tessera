@@ -28,9 +28,16 @@ if CommandLine.arguments.contains("--help") {
       \(DaemonCommand.names.joined(separator: "\n  "))
 
     Hotkeys (default, configurable via ~/.config/tessera/config.json):
-    \(HotkeyBindings.canonicalActions.map { action in
-          "  " + HotkeyBindings.activeCombos(HotkeyBindings.defaults, action: action).joined(separator: " / ") + "  " + action
+    \(HotkeyBindings.canonicalActions.compactMap { action in
+          let combos = HotkeyBindings.activeCombos(HotkeyBindings.defaults, action: action)
+          return combos.isEmpty ? nil : "  " + combos.joined(separator: " / ") + "  " + action
       }.joined(separator: "\n"))
+
+    In resize mode (stays until Esc):
+    \(HotkeyPreset.tessera.bindings(in: .resize).map { "  \($0.display)  \($0.action)" }.joined(separator: "\n"))
+
+    In service mode (one command, then back):
+    \(HotkeyPreset.tessera.bindings(in: .service).map { "  \($0.display)  \($0.action)" }.joined(separator: "\n"))
 
     Layout modes, window order and split sizes persist across restarts in
     ~/.config/tessera/state.json.

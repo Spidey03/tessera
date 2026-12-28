@@ -16,19 +16,29 @@ cask "tessera" do
 
   app "Tessera.app"
 
+  # 0.4.1 does not bundle these scripts. Drop the condition with the next release.
+  if version != "0.4.1"
+    binary "#{appdir}/Tessera.app/Contents/Resources/tessera-install"
+    binary "#{appdir}/Tessera.app/Contents/Resources/tessera-uninstall"
+  end
+
+  installer = if version == "0.4.1"
+    "bash <(curl -fsSL https://raw.githubusercontent.com/Spidey03/tessera/v0.4.1/scripts/tessera-install.sh)"
+  else
+    "tessera-install"
+  end
+
   uninstall quit: "com.spidey.tessera"
 
   caveats <<~EOS
-    This release is unsigned (ad-hoc). On first launch Gatekeeper blocks it —
-    right-click Tessera.app in /Applications and choose Open. When a signed +
-    notarized DMG is released, this step disappears.
+    1. Open Tessera from /Applications. This release is not notarized, so macOS
+       blocks it: go to System Settings → Privacy & Security, scroll down, click
+       "Open Anyway", then open it again.
 
-    Login items are NOT installed by the cask. Run:
-      tessera-install --app /Applications/Tessera.app
-    (if you don't have the Homebrew formula installed, use
-      /Applications/Tessera.app/Contents/Resources/auth_start.zsh from a granted terminal).
+    2. Set up the login items:
+         #{installer} --app #{appdir}/Tessera.app
 
-    Verify with:
-      tessera-install --check
+    Before `brew uninstall`, remove the login items with tessera-uninstall
+    (in 0.4.1, turn off "Start at Login" in the menu instead).
   EOS
 end

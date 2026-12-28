@@ -8,15 +8,17 @@ import TesseraSystem
 final class Daemon: @unchecked Sendable {
     var tiler: Tiler
     var hotkeys: [HotkeyBinding] {
-        didSet { bindings = ConfigLoader.keyBindings(from: hotkeys) }
+        didSet { hotkeyDispatcher = HotkeyDispatcher(bindings: ConfigLoader.keyBindings(from: hotkeys)) }
     }
-    private(set) var bindings: [KeyBinding]
+    /// Matches key presses and tracks the active mode.
+    fileprivate var hotkeyDispatcher: HotkeyDispatcher
     let observer: WindowObserver
 
     /// Retained observer token for the DistributedNotificationCenter command channel.
     private var ipcObserver: NSObjectProtocol?
-    /// Retained signal source for graceful SIGTERM handling (launchctl stop).
-    private var termSignalSource: DispatchSourceSignal?
+    /// Retained signal sources for graceful SIGTERM (kill, launchctl stop) and
+    /// SIGINT (Ctrl-C) handling.
+    private var signalSources: [DispatchSourceSignal] = []
 
     /// Persistent BSP workspace state per display
     var currentWorkspaces: [CGDirectDisplayID: Workspace] = [:]
@@ -51,23 +53,47 @@ final class Daemon: @unchecked Sendable {
     private var dragPending = false
     /// `waitForMouseUp` is polling.
     private var isWaitingForMouseUp = false
-    /// Incremented to cancel glides still in flight.
-    private var animationGeneration = 0
+    private let animator = WindowAnimator()
+    /// The running glide places tiles, so a window that refuses its tile's size
+    /// is floated when it lands. After a mere resize or swap it stays tiled.
+    private var floatsMisfits = false
     /// ID of the window currently in fullscreen mode, if any (nil = not in fullscreen)
     private var fullscreenWindowID: String? = nil
     /// Frame of every tileable window after the last tile, keyed on
     /// `splitIdentity`. Skips no-op auto-tiles and tells what a drag changed.
     private var lastFrames: [String: CGRect] = [:]
+    /// The parked windows themselves, by `splitIdentity`. Kept because discovery
+    /// does not return minimized windows, or those of an app that is busy.
+    var parkedWindows: [String: MacWindow] = [:]
+    /// Windows a previous run left parked because it crashed or was killed, and
+    /// where they belong. See `recoverStrandedWindows`.
+    var strandedWindows: [String: FloatRect]
+    /// Until then, an app coming to the front is a side effect of a workspace
+    /// switch or of an app going away, not the user asking for that app.
+    var followSuspendedUntil: Date = .distantPast
+    /// The Space each display was on when last looked at.
+    var lastSpaces: [CGDirectDisplayID: Int] = [:]
+    /// A virtual workspace to show once its Space is reached.
+    var pendingWorkspace: (space: Int, id: WorkspaceID, focusing: String?)?
+    /// Counts focus changes made by workspace switches, to drop outdated retries.
+    var focusRequest = 0
+    /// See `activeEmptyDisplayID`.
+    var emptyDisplayID: CGDirectDisplayID?
+    /// Takes the keyboard on empty workspaces. Created in `run`.
+    var keyboardSink: KeyboardSink?
+    /// Last state sent to the menu app.
+    private var publishedState: DaemonState?
     /// Where per-display layout overrides are persisted (state.json).
     private let layoutStateURL: URL
 
     init(tiler: Tiler, hotkeys: [HotkeyBinding], layoutStateURL: URL = ConfigLoader.statePath) {
         self.tiler = tiler
         self.hotkeys = hotkeys
-        self.bindings = ConfigLoader.keyBindings(from: hotkeys)
+        self.hotkeyDispatcher = HotkeyDispatcher(bindings: ConfigLoader.keyBindings(from: hotkeys))
         self.observer = WindowObserver(debounce: 0.05, dragDebounce: 0.25)
         self.layoutStateURL = layoutStateURL
         self.savedFloatRects = tiler.layoutState.floatRects
+        self.strandedWindows = tiler.layoutState.parkedFrames
     }
 
     func run() {
@@ -75,6 +101,16 @@ final class Daemon: @unchecked Sendable {
         print("Daemon PID: \(pid)")
         print("AX trusted: \(AXIsProcessTrusted())")
         print()
+
+        MainActor.assumeIsolated {
+            // No Dock icon. Only the keyboard sink needs an application object.
+            NSApplication.shared.setActivationPolicy(.accessory)
+            let sink = KeyboardSink()
+            // ⌘Tab to the app that was already in front activates nothing, but
+            // it does take the keyboard back.
+            sink.onRelease = { [weak self] in self?.followActivatedApp() }
+            keyboardSink = sink
+        }
 
         _ = checkPermissions()
 
@@ -103,8 +139,15 @@ final class Daemon: @unchecked Sendable {
                 return
             }
             print("[screens] display configuration changed — re-tiling")
+            self.updateWorkspacesForScreens()
             self.tileWithSuppression()
         }
+        observer.onSpaceChanged = { [weak self] in self?.handleSpaceChange() }
+        for display in ScreenManager.displays {
+            lastSpaces[display.id] = SpaceManager.spaces(on: display.id).current
+        }
+        observer.onAppActivated = { [weak self] in self?.followActivatedApp() }
+        observer.onAppLeft = { [weak self] in self?.followSuspendedUntil = Date().addingTimeInterval(0.5) }
         observer.start()
         print("AX observer started.")
 
@@ -123,7 +166,7 @@ final class Daemon: @unchecked Sendable {
         }
         print("Listening for keyDown events...")
 
-        CFRunLoopRun()
+        MainActor.assumeIsolated { NSApplication.shared.run() }
     }
 
     // MARK: - IPC (DistributedNotificationCenter)
@@ -135,8 +178,18 @@ final class Daemon: @unchecked Sendable {
         ipcObserver = nc.addObserver(forName: .tesseraCommand, object: nil, queue: .main) { [weak self] note in
             guard let self else { return }
             guard let action = note.userInfo?["action"] as? String else { return }
-            print("[ipc] command: \(action)")
-            self.handleAction(action)
+            switch action {
+            // Between the menu app and the daemon only, so not in `handleAction`.
+            case "reportState":
+                self.publishState(force: true)
+            case "pauseHotkeys":
+                self.hotkeyDispatcher.pausedUntil = Date().addingTimeInterval(HotkeyRecording.timeout)
+            case "resumeHotkeys":
+                self.hotkeyDispatcher.pausedUntil = .distantPast
+            default:
+                print("[ipc] command: \(action)")
+                self.handleAction(action)
+            }
         }
 
         let pid = ProcessInfo.processInfo.processIdentifier
@@ -160,15 +213,29 @@ final class Daemon: @unchecked Sendable {
         try? FileManager.default.removeItem(at: pidFile)
     }
 
-    /// Graceful shutdown on `launchctl stop` / SIGTERM.
+    /// Quit cleanly on SIGTERM and Ctrl-C, so parked windows are put back.
     private func installSignalHandler() {
-        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        source.setEventHandler { [weak self] in
-            print("[signal] SIGTERM received — quitting")
-            self?.handleAction("quit")
+        signalSources = [SIGTERM, SIGINT].map { number in
+            // Otherwise the default action ends the process before the source fires.
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler { [weak self] in
+                print("[signal] \(number == SIGTERM ? "SIGTERM" : "SIGINT") received — quitting")
+                self?.handleAction("quit")
+            }
+            source.resume()
+            return source
         }
-        source.resume()
-        termSignalSource = source
+    }
+
+    /// Tell the menu app which mode and workspace are active, if that changed.
+    func publishState(force: Bool = false) {
+        let workspace = activeDisplayID().flatMap(shownWorkspaceNumber(on:))
+        let state = DaemonState(mode: hotkeyDispatcher.mode, workspace: workspace)
+        guard force || state != publishedState else { return }
+        publishedState = state
+        DistributedNotificationCenter.default().postNotificationName(
+            .tesseraDaemonStateDidChange, object: nil, userInfo: state.userInfo, deliverImmediately: true)
     }
 
     /// Central action dispatch. Called from the event tap (hotkeys) and from
@@ -219,12 +286,30 @@ final class Daemon: @unchecked Sendable {
             resizeSplit(delta: -tiler.config.splitResizeStep)
         case "cycleLayout", "cycle-layout":
             cycleLayout()
+        case "resizeNarrower":
+            resizeFocused(.vertical, grow: false)
+        case "resizeWider":
+            resizeFocused(.vertical, grow: true)
+        case "resizeShorter":
+            resizeFocused(.horizontal, grow: false)
+        case "resizeTaller":
+            resizeFocused(.horizontal, grow: true)
+        case "previousWorkspace":
+            switchToPreviousWorkspace()
+        case let action where VirtualWorkspaces.number(in: action, prefix: "workspace") != nil:
+            switchWorkspace(to: VirtualWorkspaces.number(in: action, prefix: "workspace")!)
+        case let action where VirtualWorkspaces.number(in: action, prefix: "moveToWorkspace") != nil:
+            moveFocusedWindow(toWorkspace: VirtualWorkspaces.number(in: action, prefix: "moveToWorkspace")!)
+        case let action where HotkeyMode.target(of: action) != nil:
+            hotkeyDispatcher.mode = HotkeyMode.target(of: action)!
+            publishState()
         case let action where action.hasPrefix("setLayout:"):
             setLayout(String(action.dropFirst("setLayout:".count)))
         case "reload", "reloadConfig":
             reloadConfig()
         case "quit":
             print("[quit] Quitting Tessera daemon.")
+            unparkAllWindows()
             stopIPCLifecycle()
             exit(0)
         default:
@@ -239,9 +324,10 @@ final class Daemon: @unchecked Sendable {
         print("[reload] reloading config from disk")
         let loaded = ConfigLoader.load()
         let layoutState = LayoutStateStore.load(from: layoutStateURL)
-        let floatOverrides = tiler.floatOverrides
+        let old = tiler
         tiler = Tiler(config: loaded.tesseraConfig, layoutState: layoutState)
-        tiler.floatOverrides = floatOverrides
+        tiler.floatOverrides = old.floatOverrides
+        tiler.workspaces = old.workspaces
         hotkeys = loaded.hotkeys
         print("[reload] config reloaded — re-tiling (persisted layout overrides kept)")
         tileWithSuppression()
@@ -296,7 +382,11 @@ final class Daemon: @unchecked Sendable {
         if !afterCooldown || !sameWindows || wasDragging { cooldownRetiles = 0 }
 
         print("[auto-tile] windows changed\(afterCooldown ? " during cooldown" : "") — tiling")
+        let closed = lastFrames.first { frames[$0.key] == nil }?.value
         tileWithSuppression()
+        if let closed, let display = ScreenManager.display(containing: closed) {
+            refocusIfParkedWindowHasFocus(on: display.id)
+        }
     }
 
     private func waitForMouseUp() {
@@ -346,26 +436,24 @@ final class Daemon: @unchecked Sendable {
     /// Tile while suppressing AX notifications to avoid loops.
     /// Saves per-display workspace + mapper state for subsequent focus/remove operations.
     ///
-    /// - Parameter glideAll: animate every window that moves, not just the ones
-    ///   the trigger nominates.
-    func tileWithSuppression(glideAll: Bool = false) {
+    /// - Parameter restoring: layouts for displays that just switched workspace,
+    ///   used instead of the layout they had until now. Nothing glides then.
+    func tileWithSuppression(restoring: [CGDirectDisplayID: WorkspaceMemory] = [:]) {
         observer.isSuppressed = true
-        animationGeneration += 1
+        recoverStrandedWindows()
+        saveParkedWindows()
 
-        // Snapshot the window set *before* the tile so the trigger can be
-        // inferred by diffing (see TileTriggerAnalyzer): a window appearing or
-        // disappearing is what distinguishes an insert/remove from a relayout.
-        //
-        // Keyed on stableID, never MacWindow.id: id is the AXUIElement pointer
-        // and is rebuilt on every discovery pass, so the same window would
-        // change id between tiles and every relayout would look like a
-        // full remove+insert.
-        let previousWindowIDs = Set(currentMappers.values.flatMap { $0.allWindows.map(\.stableID) })
+        // The first tile puts windows where the previous run had them, and a
+        // workspace should just be there.
+        let glides = motionAllowed && didRestoreLayout && restoring.isEmpty
+        if !glides { animator.stop() }
 
         let results: [CGDirectDisplayID: DisplayTileResult]
         if didRestoreLayout {
-            results = tiler.tileAllWindows(previousOrderKeys: previousLayoutOrderKeys(),
-                                           previousSplitStates: previousSplitStatesByDisplay())
+            results = tiler.tileAllWindows(
+                previousOrderKeys: previousLayoutOrderKeys().merging(restoring.mapValues(\.order)) { $1 },
+                previousSplitStates: previousSplitStatesByDisplay().merging(restoring.mapValues(\.splitStates)) { $1 },
+                resizing: !glides)
         } else {
             // First tile of this run: rebuild the previous run's layout. Window
             // numbers do not outlive a restart, so state.json is title-based.
@@ -374,16 +462,9 @@ final class Daemon: @unchecked Sendable {
             results = tiler.tileAllWindows(
                 previousOrderKeys: displayIDs.reduce(into: [:]) { $0[$1] = saved.windowOrder(for: $1) },
                 previousSplitStates: displayIDs.reduce(into: [:]) { $0[$1] = saved.splitStates(for: $1) },
+                resizing: !glides,
                 identity: { $0.stableID })
             didRestoreLayout = !results.isEmpty
-        }
-
-        let analysis = TileTriggerAnalyzer.analyze(
-            previous: previousWindowIDs,
-            current: Set(results.values.flatMap { $0.mapper.allWindows.map(\.stableID) })
-        )
-        if animationDebugEnabled {
-            print("[animate] trigger=\(analysis.trigger.rawValue) inserted=\(analysis.inserted.count) removed=\(analysis.removed.count) animated=\(analysis.animated.count)")
         }
 
         // Replace per-display state. A display with nothing to tile has no entry,
@@ -397,48 +478,37 @@ final class Daemon: @unchecked Sendable {
             }
         }
 
-        var animatedTargetCount = 0
         for (displayID, result) in results {
             placeNewFloaters(displayID: displayID, newlyFloated: result.newlyFloated)
-            guard let mapper = currentMappers[displayID] else { continue }
-
-            guard !result.animationTargets.isEmpty else { continue }
-
-            // Only the windows the trigger nominates glide; everything else
-            // lands this frame.
-            //
-            // `analysis.animated` is keyed on stableID while `animationTargets`
-            // is keyed on MacWindow.id, so bridge the two identity spaces via
-            // this display's windows rather than intersecting the sets
-            // directly.
-            let nominatedIDs = Set(result.mapper.allWindows
-                .filter { glideAll || analysis.animated.contains($0.stableID) }
-                .map(\.id))
-            animatedTargetCount += placeWindows(
-                displayID: displayID,
-                mapper: mapper,
-                targets: result.animationTargets,
-                animatedIDs: nominatedIDs
-            )
         }
-        if motionAllowed, animatedTargetCount == 0, analysis.trigger != .relayout, analysis.trigger != .initial {
-            print("[tile] instant placement: motion disabled or nothing to glide on display")
-        }
-        // After placing floaters, so their saved frames are where they ended up.
-        persistEffectiveState()
-
-        observer.isSuppressed = false
         subscribeAllWindows()
         fullscreenWindowID = nil
-        // Refresh so subsequent auto-tiles can diff accurately
-        lastFrames = currentFrames()
+        // Which windows this tile knows about. One that opens while they glide is
+        // then still noticed afterwards.
+        lastFrames = Dictionary(currentMappers.values.flatMap(\.allWindows).map { ($0.splitIdentity, $0.frame.integral) },
+                                uniquingKeysWith: { first, _ in first })
+        if glides {
+            floatsMisfits = true
+            glide(results.mapValues(\.targets), replacing: true)
+        } else {
+            for (displayID, result) in results { currentMappers[displayID]?.moveWindows(to: result.targets) }
+            finishPlacement()
+        }
+        // A window opened on the empty workspace.
+        if let emptyDisplayID, currentMappers[emptyDisplayID] != nil { releaseKeyboard() }
+        publishState()
+    }
 
-        // Prevent spurious re-tiles from transient windows created during resize.
-        // Must outlast animation + AX debounce interval + notification delivery window.
-        // Must outlast the slowest window, which under a stagger is the *last*
-        // one to start — using animationDuration alone would clear the cooldown
-        // while the tail of the animation is still in flight.
-        holdCooldown(animatedWindowCount: animatedTargetCount)
+    /// The layout and focus of the workspace a display is showing, to restore
+    /// when the user comes back to it.
+    func workspaceMemory(of displayID: CGDirectDisplayID) -> WorkspaceMemory {
+        let focused = currentMappers[displayID].flatMap { mapper in
+            (findFocusedMapperWindow(in: mapper) ?? currentWorkspaces[displayID]?.focusedWindowID)
+                .flatMap { mapper.window(withID: $0)?.splitIdentity }
+        }
+        return WorkspaceMemory(order: previousLayoutOrderKeys()[displayID] ?? [],
+                               splitStates: previousSplitStatesByDisplay()[displayID] ?? [:],
+                               focused: focused)
     }
 
     /// Each display's current layout order: for every tiled
@@ -521,126 +591,85 @@ final class Daemon: @unchecked Sendable {
         return true
     }
 
-    private func animationTiming() -> AnimationTiming {
-        return AnimationTiming(duration: tiler.config.animationDuration,
-                               stagger: tiler.config.animationStagger,
-                               steps: tiler.config.animationSteps)
-    }
-
-    /// Opt-in frame timing, for verifying vsync alignment without screen
-    /// recording: TESSERA_ANIMATION_DEBUG=1.
-    private var animationDebugEnabled: Bool {
-        return ProcessInfo.processInfo.environment["TESSERA_ANIMATION_DEBUG"] == "1"
-    }
-
-    /// Places `targets` on a display: the windows in `animatedIDs` glide, the
-    /// rest land this frame. Reduce Motion collapses the animated set to empty,
-    /// so the whole tile becomes instant.
+    /// Send windows on their way to `targets`, by display and `MacWindow.id`.
+    /// Auto-tiles wait until they have landed.
     ///
-    /// Every animated placement goes through here, so there is a single place to change when placement
-    /// starts interpolating full rects rather than origins.
-    ///
-    /// - Parameter animatedIDs: keyed on `MacWindow.id`, the same space as
-    ///   `targets`. Callers holding stable identities must bridge first.
-    /// - Returns: how many windows actually glided, for the cooldown maths.
-    @discardableResult
-    private func placeWindows(
-        displayID: CGDirectDisplayID,
-        mapper: WindowMapper,
-        targets: [String: CGPoint],
-        animatedIDs: Set<String>
-    ) -> Int {
-        guard !targets.isEmpty else { return 0 }
-
-        let animatedTargets = motionAllowed && !animatedIDs.isEmpty
-            ? targets.filter { animatedIDs.contains($0.key) }
-            : [:]
-        let instantTargets = targets.filter { !animatedTargets.keys.contains($0.key) }
-
-        if !instantTargets.isEmpty {
-            placeInstantly(displayID: displayID, targets: instantTargets)
+    /// - Parameter replacing: windows still gliding that are not in `targets` stop.
+    private func glide(_ targets: [CGDirectDisplayID: [String: CGRect]], replacing: Bool) {
+        let windows = targets.flatMap { displayID, targets in
+            targets.compactMap { id, frame in currentMappers[displayID]?.window(withID: id).map { (window: $0, frame: frame) } }
         }
-        guard !animatedTargets.isEmpty else { return 0 }
+        recentlyTiled = true
+        cooldownGeneration += 1
+        observer.ignoresMovement = true
+        observer.isSuppressed = false
 
-        let startPositions = mapper.allWindows
-            .filter { animatedTargets.keys.contains($0.id) }
-            .reduce(into: [String: CGPoint]()) { $0[$1.id] = $1.position }
-        animateWindows(displayID: displayID, targets: animatedTargets, startPositions: startPositions,
-                       curve: tiler.config.animationCurve,
-                       timing: animationTiming())
-        return animatedTargets.count
-    }
-
-    /// Put windows at their target origins within one frame and sync the cached
-    /// positions. Used for every window the trigger did not nominate to glide,
-    /// and for all of them when motion is off.
-    private func placeInstantly(displayID: CGDirectDisplayID, targets: [String: CGPoint]) {
-        guard !targets.isEmpty, var mapper = currentMappers[displayID] else { return }
-        for (id, pos) in targets {
-            guard let macWin = mapper.window(withID: id) else { continue }
-            var pt = pos
-            if let axValue = AXValueCreate(.cgPoint, &pt) {
-                AXUIElementSetAttributeValue(macWin.windowRef, kAXPositionAttribute as CFString, axValue)
-            }
+        let started = Date()
+        let moving = animator.glide(
+            windows, replacing: replacing,
+            duration: tiler.config.animationDuration, stagger: tiler.config.animationStagger,
+            curve: tiler.config.animationCurve,
+            framesPerSecond: NSScreen.screens.map(\.maximumFramesPerSecond).max() ?? 60
+        ) { [weak self] frames in
+            print("[animate] \(frames.count) window(s) landed after \(Int(Date().timeIntervalSince(started) * 1000))ms")
+            self?.handleLanding(frames)
         }
-        mapper.updatePositions(targets)
-        currentMappers[displayID] = mapper
+        if !moving { finishPlacement() }
     }
 
-    /// Glide the nominated windows to their targets.
-    ///
-    /// Each window gets its own step schedule offset by `timing.stagger`, so a
-    /// stagger is a delay cascade rather than a slower shared clock. The curve
-    /// is sampled uniformly in time and evaluated per step.
-    private func animateWindows(displayID: CGDirectDisplayID,
-                                targets: [String: CGPoint],
-                                startPositions: [String: CGPoint],
-                                curve: AnimationCurve,
-                                timing: AnimationTiming) {
-        guard !targets.isEmpty else { return }
-        let interval = timing.duration / Double(timing.steps)
-        let generation = animationGeneration
-        // Deterministic order, so the stagger does not reshuffle between runs
-        // the way Dictionary key order would.
-        let orderedIDs = targets.keys.sorted()
-        print("[animate] sliding \(targets.count) window(s) on display \(displayID) - \(curve.rawValue), \(timing.steps) steps over \(Int(timing.duration * 1000))ms, stagger \(Int(timing.stagger * 1000))ms")
+    /// Every window arrived. Deal with those that did not take the size of their
+    /// tile: only now is it known.
+    private func handleLanding(_ frames: [WindowHandle: CGRect]) {
+        for displayID in currentMappers.keys { currentMappers[displayID]?.updateFrames(frames) }
 
-        var lastScheduled: TimeInterval = 0
-        for (index, id) in orderedIDs.enumerated() {
-            guard let targetPos = targets[id] else { continue }
-            let startPos = startPositions[id] ?? targetPos
-            let startOffset = timing.startOffset(index: index)
-
-            for i in 1...timing.steps {
-                let eased = curve.value(at: Double(i) / Double(timing.steps))
-                let delay = startOffset + interval * Double(i)
-                lastScheduled = max(lastScheduled, delay)
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                    guard let self, self.animationGeneration == generation,
-                          let macWin = self.currentMappers[displayID]?.window(withID: id) else { return }
-                    var pt = CGPoint(x: startPos.x + (targetPos.x - startPos.x) * eased,
-                                     y: startPos.y + (targetPos.y - startPos.y) * eased)
-                    if let axValue = AXValueCreate(.cgPoint, &pt) {
-                        AXUIElementSetAttributeValue(macWin.windowRef, kAXPositionAttribute as CFString, axValue)
-                    }
+        var foundMisfit = false
+        for (displayID, workspace) in currentWorkspaces {
+            guard let mapper = currentMappers[displayID] else { continue }
+            let screen = screenRect(for: displayID)
+            for (window, tile) in workspace.getLayout() {
+                guard window.id != fullscreenWindowID, let landed = mapper.window(withID: window.id),
+                      frames[landed.ref] != nil,
+                      !AutoFloat.fits(width: landed.size.width, height: landed.size.height, tile: tile, screen: screen,
+                                      threshold: tiler.config.autoFloatOverflowThreshold) else { continue }
+                if floatsMisfits {
+                    print("[animate] \(landed.appName) does not fit its tile — floating it")
+                    tiler.autoFloated.insert(landed.splitIdentity)
+                    // Asking to tile it did not work out.
+                    tiler.floatOverrides[landed.splitIdentity] = nil
+                    // Center it, like any window that floats for the first time.
+                    placedFloaterIDs.remove(landed.splitIdentity)
+                    foundMisfit = true
+                } else {
+                    // Keep it on the screen, over its neighbour.
+                    let x = max(screen.x, min(tile.x, screen.x + screen.width - landed.size.width))
+                    let y = max(screen.y, min(tile.y, screen.y + screen.height - landed.size.height))
+                    currentMappers[displayID]?.moveWindows(
+                        to: [window.id: CGRect(origin: CGPoint(x: x, y: y), size: landed.size)])
                 }
             }
         }
+        if foundMisfit {
+            tileWithSuppression()
+        } else {
+            finishPlacement()
+        }
+    }
 
-        // One finalisation for the whole animation, at the moment the *last*
-        // window lands (which under a stagger is not the longest window but
-        // the latest-starting one): snap exact targets, sync the mapper cache,
-        // and refresh the known frames so a settled tile does not immediately
-        // re-tile itself.
-        let settle = max(lastScheduled, timing.settleTime(windowCount: orderedIDs.count))
-        DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [weak self] in
-            guard let self, self.animationGeneration == generation else { return }
-            self.placeInstantly(displayID: displayID, targets: targets)
-            self.lastFrames = self.currentFrames()
-        }
-        if animationDebugEnabled {
-            print("[animate] settle at \(Int(settle * 1000))ms for \(targets.count) window(s), interval \(Int(interval * 1000))ms")
-        }
+    /// Windows are at their places: remember that, and listen for changes again.
+    private func finishPlacement() {
+        persistEffectiveState()
+        let frames = currentFrames()
+        for identity in lastFrames.keys { lastFrames[identity] = frames[identity] ?? lastFrames[identity] }
+        observer.ignoresMovement = false
+        observer.isSuppressed = false
+        holdCooldown()
+    }
+
+    /// Stop gliding windows where they are, before something else moves them.
+    func stopGliding() {
+        animator.stop()
+        observer.ignoresMovement = false
+        holdCooldown()
     }
 
     /// Give floaters seen for the first time their starting position: where they
@@ -657,7 +686,9 @@ final class Daemon: @unchecked Sendable {
                   tiler.floatOverrides[win.splitIdentity] == nil else { continue }
             if let savedRect = restorableFloatRect(for: win) {
                 mapper.place(id: win.id, rect: savedRect)
-            } else if newlyFloated.contains(win.id) || win.bundleID.map(centeredApps.contains) == true {
+            } else if newlyFloated.contains(win.id) || tiler.autoFloated.contains(win.splitIdentity) || win.bundleID.map(centeredApps.contains) == true
+                        // Left parked by a daemon that did not quit cleanly.
+                        || ScreenManager.display(containing: win.frame) == nil {
                 mapper.centerOnScreen(id: win.id, screenRect: screenRect, staggerIndex: staggerIndex)
                 staggerIndex += 1
             }
@@ -701,14 +732,15 @@ final class Daemon: @unchecked Sendable {
 
     /// The display whose BSP tree contains the currently focused window.
     /// Falls back to the main display when nothing is focused.
-    private func activeDisplayID() -> CGDirectDisplayID? {
+    func activeDisplayID() -> CGDirectDisplayID? {
+        if let displayID = activeEmptyDisplayID() { return displayID }
         for (id, mapper) in currentMappers where findFocusedMapperWindow(in: mapper) != nil {
             return id
         }
         return ScreenManager.mainDisplayID
     }
 
-    private func screenRect(for displayID: CGDirectDisplayID) -> Rect {
+    func screenRect(for displayID: CGDirectDisplayID) -> Rect {
         ScreenManager.display(byID: displayID)?.rect
             ?? Rect(x: 0, y: 0, width: 1920, height: 1080)
     }
@@ -732,7 +764,7 @@ final class Daemon: @unchecked Sendable {
     /// window that really has it (a click or ⌘Tab moves focus without telling
     /// the tree). `focusedID` may be a floating window; nil when no managed
     /// window is focused.
-    private func activeContext(_ tag: String) -> (displayID: CGDirectDisplayID, ws: Workspace, mapper: WindowMapper, focusedID: String?)? {
+    func activeContext(_ tag: String) -> (displayID: CGDirectDisplayID, ws: Workspace, mapper: WindowMapper, focusedID: String?)? {
         guard let displayID = activeDisplayID(),
               let ws = currentWorkspaces[displayID],
               let mapper = currentMappers[displayID] else {
@@ -818,7 +850,7 @@ final class Daemon: @unchecked Sendable {
         tiler.floatOverrides[window.splitIdentity] = floating
         tiler.autoFloated.remove(window.splitIdentity)
         print("[float] \(window.appName): \(floating ? "floating" : "tiled")")
-        tileWithSuppression(glideAll: true)
+        tileWithSuppression()
     }
 
     /// Move the focused window to the next display and tile it there.
@@ -831,6 +863,7 @@ final class Daemon: @unchecked Sendable {
             return
         }
         let target = displays[(index + 1) % displays.count]
+        stopGliding()
         // Tiling assigns a window to the display holding its center.
         let size = window.actualSize() ?? window.size
         window.setPosition(CGPoint(x: target.rect.x + (target.rect.width - size.width) / 2,
@@ -841,20 +874,20 @@ final class Daemon: @unchecked Sendable {
 
     // MARK: - Cooldown
 
-    /// Suppress observer-driven auto-tiles for the length of an animation plus
-    /// the AX debounce window, then re-check once for changes that landed inside
-    /// it.
-    private func holdCooldown(animatedWindowCount: Int) {
-        let cooldown = animationTiming().cooldownTime(windowCount: animatedWindowCount)
+    /// Ignore window changes for a moment after placing windows, then check once
+    /// for those that landed inside it. Notifications about our own moves are
+    /// still arriving, and bursts of noise become a single follow-up tile.
+    private func holdCooldown() {
         recentlyTiled = true
         cooldownGeneration += 1
         let generation = cooldownGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + cooldown) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self, self.cooldownGeneration == generation else { return }
             self.recentlyTiled = false
             if self.screensChangePending {
                 self.screensChangePending = false
                 print("[screens] display configuration changed during cooldown — re-tiling")
+                self.updateWorkspacesForScreens()
                 self.tileWithSuppression()
                 return
             }
@@ -895,7 +928,7 @@ final class Daemon: @unchecked Sendable {
 
     /// Write the current per-display overrides to state.json (pruned of
     /// displays that are no longer connected), so layouts survive restarts.
-    private func persistLayoutState() {
+    func persistLayoutState() {
         var state = tiler.layoutState
         state.prune(liveDisplayIDs: Set(ScreenManager.displays.map(\.id)))
         do {
@@ -936,29 +969,39 @@ final class Daemon: @unchecked Sendable {
         print("[split] resized split by \(delta) on display \(displayID)")
     }
 
+    /// Change the focused window's width (`.vertical`) or height by half a
+    /// `splitResizeStep` of the screen: small, because the key can be held.
+    func resizeFocused(_ axis: SplitType, grow: Bool) {
+        guard let (displayID, ws, focusedID) = tiledContext("resize") else { return }
+        let rect = screenRect(for: displayID)
+        let step = tiler.config.splitResizeStep / 2 * (axis == .vertical ? rect.width : rect.height)
+        guard ws.resizeWindow(focusedID, axis: axis, by: grow ? step : -step) else {
+            print("[resize] needs bsp mode and a window beside this one")
+            return
+        }
+        applyTreeChange(displayID: displayID)
+    }
+
     /// After a workspace tree mutation, recompute the layout and place the windows.
     private func applyTreeChange(displayID: CGDirectDisplayID) {
         guard let ws = currentWorkspaces[displayID], var mapper = currentMappers[displayID] else { return }
-        observer.isSuppressed = true
-        animationGeneration += 1
+        fullscreenWindowID = nil
 
         let layout = ws.getLayout()
-        let screenRect = screenRect(for: displayID)
-        let (targets, _) = mapper.computeLayout(layout, screenRect: screenRect,
-                                                overflowThreshold: tiler.config.autoFloatOverflowThreshold)
+        if motionAllowed {
+            floatsMisfits = false
+            let targets = Dictionary(layout.map { ($0.0.id, CGRect($0.1)) }, uniquingKeysWith: { first, _ in first })
+            glide([displayID: targets], replacing: false)
+            return
+        }
+        animator.stop()
+        observer.isSuppressed = true
+        let (targets, _) = mapper.computeLayout(layout, screenRect: screenRect(for: displayID),
+                                                overflowThreshold: tiler.config.autoFloatOverflowThreshold,
+                                                resizing: true)
+        mapper.moveWindows(to: targets)
         currentMappers[displayID] = mapper
-
-        // A tree mutation (split toggle, split resize) is a relayout: the same
-        // windows land on different tiles, so the hybrid policy places them
-        // instantly instead of gliding. That is also where an AX-driven
-        // animation reads worst, because every pane resizes at once.
-        placeInstantly(displayID: displayID, targets: targets)
-        persistEffectiveState()
-        lastFrames = currentFrames()
-        observer.isSuppressed = false
-        fullscreenWindowID = nil
-        // Apps may finish resizing after the notifications above were ignored.
-        holdCooldown(animatedWindowCount: 0)
+        finishPlacement()
     }
 
     func toggleFullscreen() {
@@ -983,10 +1026,16 @@ final class Daemon: @unchecked Sendable {
         guard mapper.window(withID: focusedID) != nil else { print("[fullscreen] focused window not in mapper"); return }
 
         let sr = screenRect(for: displayID)
-        mapper.setWindowFrame(id: focusedID, position: CGPoint(x: sr.x, y: sr.y), size: CGSize(width: sr.width, height: sr.height))
-        currentMappers[displayID] = mapper
         fullscreenWindowID = focusedID
-        lastFrames = currentFrames()
+        if motionAllowed {
+            floatsMisfits = false
+            glide([displayID: [focusedID: CGRect(sr)]], replacing: false)
+        } else {
+            animator.stop()
+            mapper.setWindowFrame(id: focusedID, CGRect(sr))
+            currentMappers[displayID] = mapper
+            lastFrames = currentFrames()
+        }
         print("[fullscreen] ✓ \(focusedID)")
     }
 
@@ -1070,18 +1119,20 @@ private let eventTapCallback: CGEventTapCallBack = { proxy, type, event, userInf
         return Unmanaged.passUnretained(event)
     }
 
-    for binding in daemon.bindings {
-        guard binding.matches(event: event) else { continue }
-        print("[event] hotkey: \(binding.action)")
-        let action = binding.action
-        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+    let mode = daemon.hotkeyDispatcher.mode
+    let outcome = daemon.hotkeyDispatcher.handle(event)
+    let modeChanged = daemon.hotkeyDispatcher.mode != mode
+    if outcome == .pass { return Unmanaged.passUnretained(event) }
+
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+        if modeChanged { daemon.publishState() }
+        if case let .action(action) = outcome {
+            print("[event] hotkey: \(action)")
             daemon.handleAction(action)
         }
-        CFRunLoopWakeUp(CFRunLoopGetMain())
-        return nil
     }
-
-    return Unmanaged.passUnretained(event)
+    CFRunLoopWakeUp(CFRunLoopGetMain())
+    return nil
 }
 
 // MARK: - IPC notification names
@@ -1093,10 +1144,6 @@ extension Notification.Name {
     static let tesseraDaemonDidStart = Notification.Name("TesseraDaemonDidStart")
     /// Posted by the daemon right before it exits (quit hotkey, quit command, SIGTERM).
     static let tesseraDaemonDidQuit = Notification.Name("TesseraDaemonDidQuit")
-}
-
-private extension Rect {
-    init(_ rect: CGRect) {
-        self.init(x: rect.origin.x, y: rect.origin.y, width: rect.width, height: rect.height)
-    }
+    /// Posted when the mode or workspace changes. userInfo: `DaemonState`.
+    static let tesseraDaemonStateDidChange = Notification.Name(DaemonState.notificationName)
 }

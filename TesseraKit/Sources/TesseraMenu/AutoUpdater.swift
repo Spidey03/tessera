@@ -16,7 +16,8 @@ final class AutoUpdater {
     }
 
     var automaticChecksEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: Self.autoCheckKey) } // defaults true
+        // Not `bool(forKey:)`, which reads an unset key as false.
+        get { UserDefaults.standard.object(forKey: Self.autoCheckKey) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: Self.autoCheckKey) }
     }
 
