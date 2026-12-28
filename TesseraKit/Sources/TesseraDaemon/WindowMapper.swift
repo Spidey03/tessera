@@ -4,7 +4,7 @@ import CoreGraphics
 import TesseraKit
 import TesseraSystem
 
-public struct WindowMapper {
+public struct WindowMapper: Sendable {
     private var mapping: [String: MacWindow] = [:]
 
     public init(realWindows: [MacWindow]) {
@@ -61,21 +61,27 @@ public struct WindowMapper {
 
     public func window(withID id: String) -> MacWindow? { mapping[id] }
 
-    @discardableResult
-    public mutating func setWindowFrame(id: String, position: CGPoint, size: CGSize) -> Bool {
-        guard var macWin = mapping[id] else { return false }
-        macWin.setPosition(position)
-        macWin.setSize(size)
-        mapping[id] = macWin
-        return true
+    /// Note where windows are now without moving them.
+    public mutating func updateFrames(_ frames: [WindowHandle: CGRect]) {
+        for (id, window) in mapping {
+            guard let frame = frames[window.ref] else { continue }
+            mapping[id]?.position = frame.origin
+            mapping[id]?.size = frame.size
+        }
     }
 
-    public mutating func updatePositions(_ positions: [String: CGPoint]) {
-        for (id, pos) in positions {
-            guard var macWin = mapping[id] else { continue }
-            macWin.position = pos
-            mapping[id] = macWin
-        }
+    /// Put windows whose size is already right at their tiles.
+    public mutating func moveWindows(to targets: [String: CGRect]) {
+        for (id, target) in targets { mapping[id]?.setPosition(target.origin) }
+    }
+
+    @discardableResult
+    public mutating func setWindowFrame(id: String, _ frame: CGRect) -> Bool {
+        guard var macWin = mapping[id] else { return false }
+        macWin.setPosition(frame.origin)
+        macWin.setSize(frame.size)
+        mapping[id] = macWin
+        return true
     }
 
     public var pureWindows: [Window] {
@@ -90,52 +96,41 @@ public struct WindowMapper {
             .map { Window(id: $0.id) }
     }
 
-    /// Does NOT move windows — only resizes them for overflow detection
-    /// and returns the target positions. The caller places them.
-    @discardableResult
-    public mutating func computeLayout(_ layout: [(Window, Rect)], screenRect: Rect, overflowThreshold: Double) ->(targets: [String: CGPoint], floatedIDs: Set<String>) {
-        var targets: [String: CGPoint] = [:]
+    /// Works out which windows go where, without moving any.
+    ///
+    /// - Parameter resizing: give each window its tile's size now, and see what it
+    ///   made of it. Without this nothing is touched: windows that can be resized
+    ///   are assumed to fit, and the caller checks once they have arrived.
+    public mutating func computeLayout(_ layout: [(Window, Rect)], screenRect: Rect, overflowThreshold: Double,
+                                       resizing: Bool) -> (targets: [String: CGRect], floatedIDs: Set<String>) {
+        var targets: [String: CGRect] = [:]
         var floatedIDs: Set<String> = []
-        var moved = 0
-        let visibleBounds = CGRect(x: screenRect.x, y: screenRect.y,
-                                   width: screenRect.width, height: screenRect.height)
 
         for (pureWin, rect) in layout {
             guard var macWin = mapping[pureWin.id] else {
                 print("[mapper]   SKIP: \(pureWin.id) not found in mapping")
                 continue
             }
-            let cgRect = CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
-
-            macWin.setSize(cgRect.size)
-
-            if let actualSize = macWin.actualSize() {
-                let windowBottom = cgRect.origin.y + actualSize.height
-                let windowRight = cgRect.origin.x + actualSize.width
-                let screenBottom = visibleBounds.origin.y + visibleBounds.height
-                let screenRight = visibleBounds.origin.x + visibleBounds.width
-
-                let overflow = Double(max(windowBottom - screenBottom, windowRight - screenRight))
-                if AutoFloat.shouldAutoFloat(overflow: overflow, threshold: overflowThreshold) {
-                    floatedIDs.insert(pureWin.id)
-                    print("[mapper]   \(macWin.appName): \"\(macWin.title)\" → auto-float: overflows screen by \(Int(overflow))px (threshold \(Int(overflowThreshold))px), keeping at (\(Int(macWin.position.x)),\(Int(macWin.position.y)))")
-                } else if cgRect.width > 0 && cgRect.height > 0 &&
-                          (actualSize.width < cgRect.width * 0.5 || actualSize.height < cgRect.height * 0.5) {
-                    floatedIDs.insert(pureWin.id)
-                    print("[mapper]   \(macWin.appName): \"\(macWin.title)\" → undersized at \(Int(actualSize.width))x\(Int(actualSize.height)) (tile: \(Int(cgRect.width))x\(Int(cgRect.height))), keeping at (\(Int(macWin.position.x)),\(Int(macWin.position.y)))")
-                } else {
-                    targets[pureWin.id] = cgRect.origin
-                    print("[mapper]   \(macWin.appName): \"\(macWin.title)\" → tile at (\(Int(rect.x)),\(Int(rect.y))) size(\(Int(actualSize.width))x\(Int(actualSize.height)))")
-                }
+            let cgRect = CGRect(rect)
+            let size: CGSize
+            if resizing {
+                macWin.setSize(cgRect.size)
+                mapping[pureWin.id] = macWin
+                size = macWin.actualSize() ?? cgRect.size
             } else {
-                targets[pureWin.id] = cgRect.origin
-                print("[mapper]   \(macWin.appName): \"\(macWin.title)\" → tile at (\(Int(rect.x)),\(Int(rect.y))) size(\(Int(rect.width))x\(Int(rect.height)))")
+                size = macWin.isResizable() ? cgRect.size : macWin.size
             }
 
-            mapping[pureWin.id] = macWin
-            moved += 1
+            if AutoFloat.fits(width: size.width, height: size.height, tile: rect,
+                              screen: screenRect, threshold: overflowThreshold) {
+                targets[pureWin.id] = cgRect
+                print("[mapper]   \(macWin.appName): \"\(macWin.title)\" → tile \(rect)")
+            } else {
+                floatedIDs.insert(pureWin.id)
+                print("[mapper]   \(macWin.appName): \"\(macWin.title)\" → auto-float: \(Int(size.width))x\(Int(size.height)) does not fit \(rect)")
+            }
         }
-        print("[mapper] layout computed: \(moved) evaluated (\(targets.count) to tile, \(floatedIDs.count) floated)")
+        print("[mapper] layout computed: \(targets.count) to tile, \(floatedIDs.count) floated")
         return (targets, floatedIDs)
     }
 
@@ -175,5 +170,17 @@ extension MacWindow {
     var id: String {
         let ptr = Unmanaged<AXUIElement>.passUnretained(windowRef).toOpaque()
         return "\(ptr)"
+    }
+}
+
+extension CGRect {
+    init(_ rect: Rect) {
+        self.init(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
+    }
+}
+
+extension Rect {
+    init(_ rect: CGRect) {
+        self.init(x: rect.origin.x, y: rect.origin.y, width: rect.width, height: rect.height)
     }
 }

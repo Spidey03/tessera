@@ -5,7 +5,7 @@
 ![macOS 14.0+](https://img.shields.io/badge/macOS-14.0+-000000?logo=apple)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/Spidey03/tessera/pulls)
 
-**Tessera** is a lightning-fast, animation-free tiling window manager for macOS powered by a Binary Space Partitioning (BSP) tree with per-display workspaces. It avoids macOS's sluggish Space animations entirely — compute, position, resize. Instantly.
+**Tessera** is a lightning-fast tiling window manager for macOS powered by a Binary Space Partitioning (BSP) tree with per-display workspaces. Windows glide to their tiles in a fraction of a second, or jump there if you turn motion off.
 
 ---
 
@@ -13,7 +13,9 @@
 
 **Per-Display Workspaces** — Each display has its own BSP tree and layout mode. Tessera tiles the windows on each display independently.
 
-**Fast Relayouts** — macOS applies a 300-500ms animation every time you switch Spaces. Tessera's own workspaces don't use Spaces. It moves and resizes windows through the Accessibility API; an optional slide animation is configurable in `config.json`.
+**Fast Relayouts** — macOS applies a 300-500ms animation every time you switch Spaces. Tessera's own workspaces don't use Spaces. Switching between them is instant.
+
+**Fluid Motion** — Swap, resize, split or close a window and the others glide to their new place and size together, at your display's refresh rate. Press the next key before they arrive and they change course without stopping. Duration, curve and stagger are configurable; Reduce Motion in System Settings turns it off.
 
 **Keyboard-Driven Focus** — Navigate windows with vector math, not tab order. Focus left, right, up, or down relative to your current position in the BSP tree. Every movement is deterministic and instant.
 

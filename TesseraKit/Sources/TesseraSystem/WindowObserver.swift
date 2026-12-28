@@ -34,6 +34,10 @@ public final class WindowObserver {
     /// When true, incoming notifications are suppressed (used during our own layout)
     public var isSuppressed = false
 
+    /// When true, windows moving or changing size are not reported (used while
+    /// Tessera glides them). Windows opening and closing still are.
+    public var ignoresMovement = false
+
     private let notificationNames: [String] = [
         kAXWindowCreatedNotification as String,
     ]
@@ -193,14 +197,15 @@ public final class WindowObserver {
 
     private func handleNotification(element: AXUIElement, notification: CFString) {
         guard !isSuppressed else { return }
+        let name = notification as String
+        let isMovement = name == kAXMovedNotification || name == kAXResizedNotification
+        if isMovement && ignoresMovement { return }
 
         print("[observer] notification: \(notification)")
 
         // Drags fire move/resize events continuously — use a longer debounce so
         // the window settles before re-tiling. Create/destroy stay fast.
-        let name = notification as String
-        let interval: TimeInterval = (name == kAXMovedNotification || name == kAXResizedNotification)
-            ? dragDebounceInterval : debounceInterval
+        let interval: TimeInterval = isMovement ? dragDebounceInterval : debounceInterval
 
         scheduleChange(after: interval)
 

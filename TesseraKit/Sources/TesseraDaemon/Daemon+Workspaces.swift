@@ -63,6 +63,7 @@ extension Daemon {
         guard target != current else { return }
         print("[workspace] display \(displayID): \(current.number(spaces: spaces.ids) ?? 0) → \(number)")
 
+        stopGliding()
         observer.isSuppressed = true
         let leaving = workspaceMemory(of: displayID)
         let outgoing = tiler.filterWindows(WindowDiscovery.allWindows()).filter {
@@ -85,6 +86,7 @@ extension Daemon {
         for display in ScreenManager.displays {
             guard let space = SpaceManager.spaces(on: display.id).current else { continue }
             guard let old = lastSpaces.updateValue(space, forKey: display.id), old != space else { continue }
+            stopGliding()
             let left = tiler.workspaces.active(on: display.id, space: old)
             let leaving = workspaceMemory(of: display.id)
             if case .virtual = left {
@@ -129,6 +131,7 @@ extension Daemon {
         let neighbor = Direction.allCases.lazy.compactMap { ws.neighborID(of: focusedID, direction: $0) }.first
         let next = neighbor.flatMap { mapper.window(withID: $0)?.splitIdentity }
 
+        stopGliding()
         observer.isSuppressed = true
         guard park(window, workspace: target, on: displayID) else {
             observer.isSuppressed = false
@@ -136,7 +139,7 @@ extension Daemon {
             return
         }
         print("[workspace] moved \(window.appName) to workspace \(number)")
-        tileWithSuppression(glideAll: true)
+        tileWithSuppression()
         focusWindow(on: displayID, preferring: [next])
     }
 

@@ -64,11 +64,6 @@ final class ConfigSettings {
         set { dict["animationEnabled"] = newValue }
     }
 
-    var animationSteps: Int {
-        get { number("animationSteps")?.intValue ?? defaults.animationSteps }
-        set { dict["animationSteps"] = max(1, min(60, newValue)) }
-    }
-
     var animationDuration: Double {
         get { number("animationDuration")?.doubleValue ?? defaults.animationDuration }
         set { dict["animationDuration"] = newValue }

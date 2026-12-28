@@ -11,7 +11,8 @@ public struct WindowDiscovery {
     public static func allWindows() -> [MacWindow] {
         let apps = runningApps()
         let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        var onScreenIDs = onScreenWindowNumbers()
+        let onScreenFrames = onScreenWindowFrames()
+        var onScreenIDs = onScreenFrames.map { Set($0.keys) }
         // While macOS slides between Spaces, windows of both count as on screen.
         if let visible = SpaceManager.visibleSpaces() {
             onScreenIDs = onScreenIDs?.filter { number in
@@ -19,20 +20,44 @@ public struct WindowDiscovery {
                 return spaces.isEmpty || !visible.isDisjoint(with: spaces)
             }
         }
-        return apps.flatMap { windows(of: $0, frontmostPID: frontmostPID, onScreenIDs: onScreenIDs) }
+        return apps.flatMap { windows(of: $0, frontmostPID: frontmostPID, onScreenIDs: onScreenIDs) }.map { window in
+            guard let number = window.windowNumber, let shown = onScreenFrames?[number],
+                  shown.size == window.size, shown.origin != window.position,
+                  hasLeftDisplay(window: number, from: window.frame, to: shown) else { return window }
+            var window = window
+            window.position = shown.origin
+            return window
+        }
     }
 
-    /// Window numbers the window server currently shows: windows on the active
+    /// An app may not notice that its window was dragged to another display in
+    /// Mission Control, and keeps reporting the old position. The window's Space
+    /// settles it: during a slide between Spaces windows are also drawn elsewhere,
+    /// but without changing Space.
+    private static func hasLeftDisplay(window: CGWindowID, from reported: CGRect, to shown: CGRect) -> Bool {
+        let spaces = Set(SpaceManager.spaces(ofWindow: window))
+        func holdsWindow(_ frame: CGRect) -> Bool? {
+            ScreenManager.display(containing: frame).map { !spaces.isDisjoint(with: SpaceManager.spaces(on: $0.id).ids) }
+        }
+        return holdsWindow(shown) == true && holdsWindow(reported) == false
+    }
+
+    /// Frames of the windows the window server currently shows, by window number: windows on the active
     /// Space of each display. Windows on other Spaces and windows of hidden apps
     /// are absent. Reading window numbers needs no Screen Recording permission.
     /// Nil when the query fails, meaning "unknown".
-    public static func onScreenWindowNumbers() -> Set<CGWindowID>? {
+    public static func onScreenWindowFrames() -> [CGWindowID: CGRect]? {
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                     kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
-        let ids = info.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
-        return ids.isEmpty ? nil : Set(ids)
+        let frames: [(CGWindowID, CGRect)] = info.compactMap {
+            guard let number = ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let bounds = $0[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            return (number, frame)
+        }
+        return frames.isEmpty ? nil : Dictionary(frames) { first, _ in first }
     }
 
     /// The focused window of the app in front, by window number.

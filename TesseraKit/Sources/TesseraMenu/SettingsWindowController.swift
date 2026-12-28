@@ -13,7 +13,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let outerGapField = NSTextField(string: "")
     private let newWindowFocusCheck = NSButton(checkboxWithTitle: "Focus the newly added window", target: nil, action: nil)
     private let animationEnabledCheck = NSButton(checkboxWithTitle: "Animate window movement", target: nil, action: nil)
-    private let animationStepsField = NSTextField(string: "")
     private let animationDurationField = NSTextField(string: "")
     private let animationStaggerField = NSTextField(string: "")
     private let animationCurveButton = NSPopUpButton()
@@ -207,8 +206,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         root.addArrangedSubview(curveRow)
         root.addArrangedSubview(fieldRow("Duration (s):", animationDurationField))
         root.addArrangedSubview(fieldRow("Stagger (ms):", animationStaggerField))
-        let stepsRow = fieldRow("Steps:", animationStepsField)
-        root.addArrangedSubview(stepsRow)
         return root
     }
 
@@ -311,7 +308,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         outerGapField.stringValue = String(format: "%.1f", settings.outerGap)
         newWindowFocusCheck.state = settings.newWindowFocus ? .on : .off
         animationEnabledCheck.state = settings.animationEnabled ? .on : .off
-        animationStepsField.stringValue = "\(settings.animationSteps)"
         animationDurationField.stringValue = String(format: "%.2f", settings.animationDuration)
         animationStaggerField.stringValue = String(format: "%.0f", settings.animationStagger * 1000)
         animationCurveButton.selectItem(withTitle: settings.animationCurve.displayName)
@@ -391,7 +387,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         shortcuts.cancelRecording()
         guard let gap = Double(gapSizeField.stringValue.trimmingCharacters(in: .whitespaces)),
               let outer = Double(outerGapField.stringValue.trimmingCharacters(in: .whitespaces)),
-              let steps = Int(animationStepsField.stringValue.trimmingCharacters(in: .whitespaces)),
               let duration = Double(animationDurationField.stringValue.trimmingCharacters(in: .whitespaces)),
               let staggerMs = Double(animationStaggerField.stringValue.trimmingCharacters(in: .whitespaces)) else {
             statusLabel.stringValue = "Invalid number."
@@ -402,7 +397,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         settings.outerGap = outer
         settings.newWindowFocus = newWindowFocusCheck.state == .on
         settings.animationEnabled = animationEnabledCheck.state == .on
-        settings.animationSteps = steps
         settings.animationDuration = duration
         settings.animationStagger = staggerMs / 1000
         for curve in AnimationCurve.allCases where curve.displayName == animationCurveButton.titleOfSelectedItem {

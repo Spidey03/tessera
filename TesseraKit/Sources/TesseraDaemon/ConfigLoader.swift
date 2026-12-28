@@ -20,7 +20,6 @@ struct TesseraConfigFile: Codable {
     var newWindowFocus: Bool?
     var floatingApps: [String]?
     var animationEnabled: Bool?
-    var animationSteps: Int?
     var animationDuration: Double?
     var animationCurve: String?
     var animationStagger: Double?
@@ -126,7 +125,6 @@ enum ConfigLoader {
                     "AXHelpWindow", "AXPopover",
                 ],
                 "animationEnabled": true,
-                "animationSteps": 8,
                 "animationDuration": 0.15,
                 "animationCurve": "easeOutQuad",
                 "animationStagger": 0.0,
@@ -173,7 +171,6 @@ enum ConfigLoader {
             appRules: mergedAppRules,
             excludedSubroles: fc.excludedSubroles ?? Array(AXSubrole.excludedDefaults).sorted(),
             animationEnabled: fc.animationEnabled ?? defaults.animationEnabled,
-            animationSteps: fc.animationSteps ?? defaults.animationSteps,
             animationDuration: fc.animationDuration ?? defaults.animationDuration,
             animationCurve: fc.animationCurve.map(AnimationCurve.init(configValue:)) ?? defaults.animationCurve,
             animationStagger: fc.animationStagger ?? defaults.animationStagger,

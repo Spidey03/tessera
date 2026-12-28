@@ -277,9 +277,10 @@ hand-edit it.)
 | `appRules` | `{}` | Per-app rules: `{ "com.bundle.id": "normal" }` — see below |
 | `floatingApps` | `[]` | Legacy key; auto-migrated into `appRules` as `"float"` |
 | `excludedSubroles` | built-in set | Window subroles never tiled (if present, **replaces** the built-in set entirely) |
-| `animationEnabled` | `true` | Animate window moves |
-| `animationSteps` | `8` | Animation frame count |
-| `animationDuration` | `0.15` | Animation duration in seconds |
+| `animationEnabled` | `true` | Glide windows to their new place and size. Off when Reduce Motion is on in System Settings. Switching workspaces is always instant |
+| `animationDuration` | `0.15` | Seconds a window takes. `0.2`–`0.25` is softer |
+| `animationCurve` | `"easeOutQuad"` | `"easeOutQuad"`, `"easeOut"`, `"easeInEaseOut"`, `"linear"` or `"spring"` |
+| `animationStagger` | `0` | Seconds each window starts after the one to its left (at most `0.05` in Settings) |
 | `multiMonitor` | `{ "focusMode": "withinDisplay" }` | How focus navigation behaves across displays |
 | `hotkeyPreset` | `"tessera"` | Default keys: `"tessera"` (`⌘⌥`) or `"aerospace"` (`⌥`) |
 | `hotkeys` | preset | Keys per action: `"focusLeft": "alt-h"`, a list for several, `[]` for none. The older `{ "keyCode": <int>, "flags": ["cmd", "opt"] }` form adds a combo to the defaults |

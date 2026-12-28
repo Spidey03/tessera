@@ -2140,101 +2140,79 @@ func testDefaultCurvePreservesHistoricalFeel() throws {
     try assertEqual(TesseraConfig().animationStagger, 0.0)
 }
 
-// MARK: - Animation timing
+// MARK: - Window motion
 
-func testStaggerDelaysEachWindowByItsIndex() throws {
-    let timing = AnimationTiming(duration: 0.2, stagger: 0.02, steps: 8)
-    try assertEqual(timing.startOffset(index: 0), 0)
-    try assertEqual(timing.startOffset(index: 3), 0.06, accuracy: 1e-9)
-    // Negative indices clamp rather than running the stagger backwards.
-    try assertEqual(timing.startOffset(index: -2), 0)
+private let motionStart = Rect(x: 0, y: 0, width: 400, height: 800)
+private let motionEnd = Rect(x: 600, y: 100, width: 800, height: 300)
+
+func testMotionInterpolatesTheWholeFrame() throws {
+    let motion = WindowMotion(from: motionStart, to: motionEnd, start: 10, duration: 0.2, curve: .linear)
+    try assertEqual(motion.frame(at: 9), motionStart) // staggered: not started yet
+    try assertEqual(motion.frame(at: 10), motionStart)
+    let middle = motion.frame(at: 10.1)
+    try assertEqual(middle.x, 300, accuracy: 1e-6)
+    try assertEqual(middle.y, 50, accuracy: 1e-6)
+    try assertEqual(middle.width, 600, accuracy: 1e-6)
+    try assertEqual(middle.height, 550, accuracy: 1e-6)
+    try assertEqual(motion.frame(at: 10.3), motionEnd)
+    try assert(!motion.isFinished(at: 10.19) && motion.isFinished(at: 10.21))
 }
 
-func testSettleTimeAccountsForStagger() throws {
-    let timing = AnimationTiming(duration: 0.15, stagger: 0.03, steps: 8)
-    try assertEqual(timing.settleTime(windowCount: 1), 0.15, accuracy: 1e-9)
-    try assertEqual(timing.settleTime(windowCount: 4), 0.24, accuracy: 1e-9)
-    // This is what the re-tile cooldown is derived from; forgetting the stagger
-    // term clears the cooldown mid-animation.
-    try assert(timing.settleTime(windowCount: 4) > timing.duration)
+func testMotionWithoutDurationIsAlreadyThere() throws {
+    let motion = WindowMotion(from: motionStart, to: motionEnd, start: 0, duration: -1, curve: .spring)
+    try assertEqual(motion.frame(at: 0), motionEnd)
 }
 
-func testTimingClampsNonsensicalValues() throws {
-    let timing = AnimationTiming(duration: -1, stagger: -0.5, steps: 0)
-    try assertEqual(timing.duration, 0)
-    try assertEqual(timing.stagger, 0)
-    try assertEqual(timing.steps, 1)
-    try assertEqual(timing.settleTime(windowCount: 0), 0)
+/// A held resize key redirects the glide many times a second. Neither the
+/// position nor the speed may jump when that happens.
+func testRedirectedMotionKeepsPlaceAndSpeed() throws {
+    let motion = WindowMotion(from: motionStart, to: motionEnd, start: 0, duration: 0.2, curve: .easeOut)
+    let further = Rect(x: 900, y: 100, width: 800, height: 300)
+    let redirected = motion.redirected(to: further, at: 0.1, duration: 0.2)
+    try assertEqual(redirected.frame(at: 0.1), motion.frame(at: 0.1))
+    let before = (motion.frame(at: 0.1).x - motion.frame(at: 0.099).x) / 0.001
+    let after = (redirected.frame(at: 0.101).x - redirected.frame(at: 0.1).x) / 0.001
+    try assert(abs(before - after) < before * 0.05, "speed jumped from \(before) to \(after)")
+    try assertEqual(redirected.frame(at: 0.3), further)
 }
 
-func testCooldownOutlastsTheAnimation() throws {
-    let timing = AnimationTiming(duration: 0.15, stagger: 0.02, steps: 8)
-    // Every window must still be at rest — plus AX debounce — before the
-    // observer is allowed to tile again, or a second tile lands mid-glide.
-    for count in 1...5 {
-        try assert(timing.cooldownTime(windowCount: count) > timing.settleTime(windowCount: count),
-                   "cooldown for \(count) window(s) must exceed its settle time")
+func testRedirectedMotionNeverOvershoots() throws {
+    let motion = WindowMotion(from: motionStart, to: motionEnd, start: 0, duration: 0.2, curve: .easeOut)
+    // Just ahead, right here, and back where it came from.
+    for x in [450.0, 375, 0] {
+        let from = motion.frame(at: 0.05).x
+        let redirected = motion.redirected(to: Rect(x: x, y: 0, width: 400, height: 800), at: 0.05, duration: 0.2)
+        var previous = from
+        for step in 1...100 {
+            let now = redirected.frame(at: 0.05 + 0.2 * Double(step) / 100).x
+            try assert(x >= from ? now >= previous - 1e-6 && now <= x + 1e-6 : now <= previous + 1e-6 && now >= x - 1e-6,
+                       "target \(x): went from \(previous) to \(now)")
+            previous = now
+        }
     }
-    // Stagger pushes the cooldown out: the last window starts last.
-    let unstaggered = AnimationTiming(duration: 0.15, stagger: 0, steps: 8)
-    try assert(timing.cooldownTime(windowCount: 4) > unstaggered.cooldownTime(windowCount: 4))
-    // The floor still applies to instant placements, so bursts coalesce.
-    try assertEqual(AnimationTiming(duration: 0, stagger: 0, steps: 8).cooldownTime(windowCount: 0),
-                    0.5, accuracy: 1e-9)
 }
 
-// MARK: - Tile trigger classification
-
-func testFirstTileIsInitialAndPlacesInstantly() throws {
-    let analysis = TileTriggerAnalyzer.analyze(previous: [], current: ["A", "B"])
-    try assertEqual(analysis.trigger, .initial)
-    // Policy: nothing glides. `inserted` stays a raw set difference, so on the
-    // very first tile every window is technically "inserted" — the analysis
-    // separates what changed (fact) from what moves (policy).
-    try assertEqual(analysis.animated, [])
-    try assertEqual(analysis.inserted, ["A", "B"])
-    try assertEqual(analysis.removed, [])
+func testRoundedEdgesKeepAStillEdgeStill() throws {
+    // The right edge stays at 1000 while the left one moves.
+    for step in 0...20 {
+        let left = 500 + Double(step) * 0.3
+        let rect = Rect(x: left, y: 0, width: 1000 - left, height: 10).roundedEdges
+        try assertEqual(rect.x + rect.width, 1000)
+    }
 }
 
-func testNewWindowAnimatesOnlyTheNewcomer() throws {
-    let analysis = TileTriggerAnalyzer.analyze(previous: ["A", "B"], current: ["A", "B", "C"])
-    try assertEqual(analysis.trigger, .insert)
-    try assertEqual(analysis.inserted, ["C"])
-    try assertEqual(analysis.animated, ["C"])
-}
-
-func testClosedWindowAnimatesTheSurvivors() throws {
-    let analysis = TileTriggerAnalyzer.analyze(previous: ["A", "B", "C"], current: ["A", "B"])
-    try assertEqual(analysis.trigger, .remove)
-    try assertEqual(analysis.removed, ["C"])
-    try assertEqual(analysis.animated, ["A", "B"])
-}
-
-func testSameWindowsRelaidOutIsInstant() throws {
-    // Layout mode switch, split toggle, split resize, display change.
-    let analysis = TileTriggerAnalyzer.analyze(previous: ["A", "B"], current: ["A", "B"])
-    try assertEqual(analysis.trigger, .relayout)
-    try assertEqual(analysis.animated, [])
-}
-
-func testSimultaneousOpenAndCloseAnimatesAsInsert() throws {
-    let analysis = TileTriggerAnalyzer.analyze(previous: ["A", "B"], current: ["A", "C"])
-    try assertEqual(analysis.trigger, .insert)
-    try assertEqual(analysis.inserted, ["C"])
-    try assertEqual(analysis.removed, ["B"])
-    try assertEqual(analysis.animated, ["C"])
-}
-
-func testClosingEveryWindowAnimatesNothing() throws {
-    let analysis = TileTriggerAnalyzer.analyze(previous: ["A"], current: [])
-    try assertEqual(analysis.trigger, .remove)
-    try assertEqual(analysis.animated, [])
-}
-
-func testTriggerAnalysisIsEquatable() throws {
-    let a = TileTriggerAnalyzer.analyze(previous: ["A"], current: ["A", "B"])
-    let b = TileTriggerAnalyzer.analyze(previous: ["A"], current: ["A", "B"])
-    try assertEqual(a, b)
+func testAutoFloatFits() throws {
+    let screen = Rect(x: 0, y: 0, width: 1000, height: 800)
+    let tile = Rect(x: 500, y: 0, width: 500, height: 800)
+    func fits(_ width: Double, _ height: Double) -> Bool {
+        AutoFloat.fits(width: width, height: height, tile: tile, screen: screen, threshold: 5)
+    }
+    try assert(fits(500, 800))
+    try assert(fits(505, 800))
+    try assert(!fits(506, 800)) // reaches past the screen
+    try assert(fits(250, 800))
+    try assert(!fits(249, 800)) // lost in its tile
+    try assert(!fits(500, 399))
 }
 
 // MARK: - Config error status
@@ -2387,17 +2365,12 @@ let tests: [(String, () throws -> Void)] = [
     ("Spring settles slower than Ease Out", testSpringIsSlowerToSettleThanEaseOut),
     ("Animation curve parses config values leniently", testCurveParsesConfigValuesLeniently),
     ("Default curve preserves historical feel", testDefaultCurvePreservesHistoricalFeel),
-    ("Stagger delays each window by its index", testStaggerDelaysEachWindowByItsIndex),
-    ("Settle time accounts for stagger", testSettleTimeAccountsForStagger),
-    ("Cooldown outlasts the animation", testCooldownOutlastsTheAnimation),
-    ("Animation timing clamps nonsensical values", testTimingClampsNonsensicalValues),
-    ("First tile is initial and places instantly", testFirstTileIsInitialAndPlacesInstantly),
-    ("New window animates only the newcomer", testNewWindowAnimatesOnlyTheNewcomer),
-    ("Closed window animates the survivors", testClosedWindowAnimatesTheSurvivors),
-    ("Same windows relaid out is instant", testSameWindowsRelaidOutIsInstant),
-    ("Simultaneous open and close animates as insert", testSimultaneousOpenAndCloseAnimatesAsInsert),
-    ("Closing every window animates nothing", testClosingEveryWindowAnimatesNothing),
-    ("Trigger analysis is equatable", testTriggerAnalysisIsEquatable),
+    ("Motion interpolates the whole frame", testMotionInterpolatesTheWholeFrame),
+    ("Motion without duration is already there", testMotionWithoutDurationIsAlreadyThere),
+    ("Redirected motion keeps place and speed", testRedirectedMotionKeepsPlaceAndSpeed),
+    ("Redirected motion never overshoots", testRedirectedMotionNeverOvershoots),
+    ("Rounded edges keep a still edge still", testRoundedEdgesKeepAStillEdgeStill),
+    ("Auto-float fit check", testAutoFloatFits),
     ("Add first window fills usable area", testAddFirstWindowFillsUsableArea),
     ("Second window splits vertically by default", testSecondWindowSplitsVerticallyByDefault),
     ("Third window splits horizontal on focused", testThirdWindowSplitsHorizontalOnFocused),
