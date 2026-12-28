@@ -38,7 +38,7 @@
 - **Mouse drags**: re-tiling waits for the button to be released; dropping a tiled window on another swaps them, dragging an edge resizes the split
 - **Per-window float**: `⌘⌥⇧F` / `⌘⌥W` float one window for the session (`Tiler.floatOverrides`). Auto-floated windows are remembered (`Tiler.autoFloated`) and not retried on every pass, which used to re-tile forever; re-tiles started by the cooldown check are capped at 3 in a row
 - **Hotkey presets and modes**: `hotkeyPreset` (`tessera` | `aerospace`), text combos (`"alt-shift-h"`, `HotkeySpec`/`HotkeyOverride`), resize and service modes (`HotkeyDispatcher`)
-- **Numbered workspaces**: 1…n are the display's macOS Spaces (`SpaceManager`, reached with macOS's own shortcuts), the rest up to 9 are virtual. `VirtualWorkspaces` (pure) tracks parked windows; `Daemon+Workspaces.swift` parks them at a screen corner, follows `⌘Tab`, and puts them back on quit
+- **Numbered workspaces**: 1…n are the display's macOS Spaces (`SpaceManager`, reached with macOS's own shortcuts), the rest up to 9 are virtual. `VirtualWorkspaces` (pure) tracks parked windows; `Daemon+Workspaces.swift` parks them at a screen corner, follows `⌘Tab`, and puts them back on quit. Their frames are also saved in `state.json`, so the next run recovers them after a crash
 - **CLI**: `tessera send <action>` posts to the same IPC channel as the menu app
 - **Log privacy**: key events are never logged; `daemon.log` is mode 0600 and emptied at startup past 5 MB
 

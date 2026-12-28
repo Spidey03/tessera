@@ -1839,6 +1839,31 @@ func testWorkspaceActionNumbers() throws {
     }
 }
 
+func testParkedFramesSurviveACrash() throws {
+    let url = temporaryStateFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    var state = LayoutState()
+    state.parkedFrames = ["win:42": FloatRect(x: 10, y: 20, width: 400, height: 300, displayID: 1)]
+    // The display may be unplugged when the state is saved.
+    state.prune(liveDisplayIDs: [2])
+    try LayoutStateStore.save(state, to: url)
+    try assertEqual(LayoutStateStore.load(from: url), state)
+    try assertEqual(state.parkedFrames.count, 1)
+}
+
+func testParkingSpotIsRecognized() throws {
+    let main = Rect(x: 0, y: 0, width: 1000, height: 800)
+    let right = Rect(x: 1000, y: 0, width: 1000, height: 1200)
+    for (display, all) in [(main, [main]), (main, [main, right]), (right, [main, right])] {
+        let origin = ParkingSpot.origin(width: 400, height: 300, on: display, allDisplays: all)
+        try assertEqual(ParkingSpot.isParked(Rect(x: origin.x, y: origin.y, width: 400, height: 300),
+                                             allDisplays: all), true)
+    }
+    try assertEqual(ParkingSpot.isParked(Rect(x: 100, y: 100, width: 400, height: 300), allDisplays: [main]), false)
+    // Half off screen is still in use.
+    try assertEqual(ParkingSpot.isParked(Rect(x: 800, y: 100, width: 400, height: 300), allDisplays: [main]), false)
+}
+
 func testParkingAvoidsNeighbouringDisplays() throws {
     let main = Rect(x: 0, y: 0, width: 1000, height: 800)
     let right = Rect(x: 1000, y: 0, width: 1000, height: 1200)
@@ -2351,6 +2376,8 @@ let tests: [(String, () throws -> Void)] = [
     ("Workspace numbers follow Spaces", testWorkspaceNumbersFollowSpaces),
     ("Workspace forgets closed windows", testWorkspaceForgetsClosedWindows),
     ("Workspace action numbers", testWorkspaceActionNumbers),
+    ("Parked frames survive a crash", testParkedFramesSurviveACrash),
+    ("Parking spot is recognized", testParkingSpotIsRecognized),
     ("Parking avoids neighbouring displays", testParkingAvoidsNeighbouringDisplays),
     ("Parked window returns to a visible frame", testParkedWindowReturnsToAVisibleFrame),
     ("Resize window grows from either side", testResizeWindowGrowsFromEitherSide),

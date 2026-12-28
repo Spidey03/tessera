@@ -147,18 +147,21 @@ brew install --cask Spidey03/tessera/tessera
 ```
 
 Installs `Tessera.app` into `/Applications` from the released DMG. The current
-release is **unsigned and ad-hoc signed**, so the first launch is blocked by
-Gatekeeper — right-click the app once and choose **Open**. After that, wire up
-the login items the same way as the formula:
+release is **unsigned and ad-hoc signed**, so Gatekeeper blocks the first launch.
+Open the app once, then go to System Settings → Privacy & Security, click
+**Open Anyway**, and open it again. After that, wire up the login items:
 
 ```bash
 tessera-install --app /Applications/Tessera.app
 tessera-install --check
 ```
 
-The formula and the cask both point at the same released app, so installs are
-interchangeable — use whichever you prefer. A fully **signed, notarized** DMG
-(no right-click step, one-click grant for `Tessera` itself) is the next release
+The cask of 0.4.1 does not include `tessera-install`. With that version, run
+`bash <(curl -fsSL https://raw.githubusercontent.com/Spidey03/tessera/v0.4.1/scripts/tessera-install.sh) --app /Applications/Tessera.app`.
+
+The formula and the cask both point at the same released app, so use
+whichever you prefer, but not both: they install the same commands. A fully **signed, notarized** DMG
+(no Gatekeeper step, one-click grant for `Tessera` itself) is the next release
 priority (#20); the pipeline in `scripts/build_release.sh` already produces it
 once Apple credentials are configured.
 

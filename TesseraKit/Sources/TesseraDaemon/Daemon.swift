@@ -65,6 +65,9 @@ final class Daemon: @unchecked Sendable {
     /// The parked windows themselves, by `splitIdentity`. Kept because discovery
     /// does not return minimized windows, or those of an app that is busy.
     var parkedWindows: [String: MacWindow] = [:]
+    /// Windows a previous run left parked because it crashed or was killed, and
+    /// where they belong. See `recoverStrandedWindows`.
+    var strandedWindows: [String: FloatRect]
     /// Until then, an app coming to the front is a side effect of a workspace
     /// switch or of an app going away, not the user asking for that app.
     var followSuspendedUntil: Date = .distantPast
@@ -90,6 +93,7 @@ final class Daemon: @unchecked Sendable {
         self.observer = WindowObserver(debounce: 0.05, dragDebounce: 0.25)
         self.layoutStateURL = layoutStateURL
         self.savedFloatRects = tiler.layoutState.floatRects
+        self.strandedWindows = tiler.layoutState.parkedFrames
     }
 
     func run() {
@@ -436,6 +440,8 @@ final class Daemon: @unchecked Sendable {
     ///   used instead of the layout they had until now. Nothing glides then.
     func tileWithSuppression(restoring: [CGDirectDisplayID: WorkspaceMemory] = [:]) {
         observer.isSuppressed = true
+        recoverStrandedWindows()
+        saveParkedWindows()
 
         // The first tile puts windows where the previous run had them, and a
         // workspace should just be there.
@@ -922,7 +928,7 @@ final class Daemon: @unchecked Sendable {
 
     /// Write the current per-display overrides to state.json (pruned of
     /// displays that are no longer connected), so layouts survive restarts.
-    private func persistLayoutState() {
+    func persistLayoutState() {
         var state = tiler.layoutState
         state.prune(liveDisplayIDs: Set(ScreenManager.displays.map(\.id)))
         do {

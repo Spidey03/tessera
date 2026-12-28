@@ -180,6 +180,43 @@ extension Daemon {
         unpark(tiler.workspaces.parked)
     }
 
+    /// Bring back windows a previous run left parked. Those on other Spaces, or
+    /// minimized, are not discovered yet and wait for a later tile.
+    func recoverStrandedWindows() {
+        guard !strandedWindows.isEmpty else { return }
+        let displays = ScreenManager.displays.map(\.fullRect)
+        guard !displays.isEmpty else { return }
+        if let existing = WindowDiscovery.existingWindowNumbers() {
+            let identities = Set(existing.map(MacWindow.splitIdentity(windowNumber:)))
+            strandedWindows = strandedWindows.filter { identities.contains($0.key) }
+        }
+        for var window in WindowDiscovery.allWindows() {
+            let identity = window.splitIdentity
+            guard let saved = strandedWindows[identity] else { continue }
+            // Put back already, or parked again by this run.
+            guard tiler.workspaces.parked[identity] == nil,
+                  ParkingSpot.isParked(Rect(window.frame), allDisplays: displays) else {
+                strandedWindows[identity] = nil
+                continue
+            }
+            let frame = ParkingSpot.returnFrame(saved.rect, on: screenRect(for: saved.displayID))
+            guard window.setPosition(CGPoint(x: frame.x, y: frame.y)) else { continue }
+            strandedWindows[identity] = nil
+            print("[workspace] recovered \(window.appName), left hidden by the previous run")
+        }
+    }
+
+    /// Keep state.json up to date on what is parked, for the next run to recover
+    /// should this one crash.
+    func saveParkedWindows() {
+        let frames = strandedWindows.merging(tiler.workspaces.parked.mapValues {
+            FloatRect(from: $0.frame, displayID: $0.displayID)
+        }) { $1 }
+        guard frames != tiler.layoutState.parkedFrames else { return }
+        tiler.layoutState.parkedFrames = frames
+        persistLayoutState()
+    }
+
     // MARK: - Parking
 
     /// Drop parked windows that were closed, and bring back the ones that lost

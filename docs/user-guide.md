@@ -24,7 +24,7 @@ produce the same result afterwards.
 ### Option A — Homebrew formula (recommended)
 
 ```bash
-brew tap Spidey03/tessera
+brew tap Spidey03/tessera https://github.com/Spidey03/tessera
 brew install Spidey03/tessera/tessera
 ```
 
@@ -48,18 +48,26 @@ tessera-install
 ### Option B — Homebrew cask / DMG (unsigned builds)
 
 ```bash
+brew tap Spidey03/tessera https://github.com/Spidey03/tessera
 brew install --cask Spidey03/tessera/tessera
 ```
 
 This installs `Tessera.app` into `/Applications`. The current release is
-unsigned/ad-hoc signed, so macOS Gatekeeper blocks the first launch — right-click
-the app once and choose **Open**. (A signed, notarized build that skips this
+unsigned/ad-hoc signed, so macOS Gatekeeper blocks the first launch. Open the app
+once, then go to System Settings → Privacy & Security, click **Open Anyway**, and
+open it again. Do this before the next step. (A signed, notarized build that skips this
 step is a declared next release.)
 
 Then wire up the login items:
 
 ```bash
 tessera-install --app /Applications/Tessera.app
+```
+
+The cask of 0.4.1 does not include `tessera-install`. With that version, run:
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Spidey03/tessera/v0.4.1/scripts/tessera-install.sh) --app /Applications/Tessera.app
 ```
 
 ### Option C — From source (developers)
@@ -416,8 +424,8 @@ Limitations:
   Add your terminal under System Settings → Privacy & Security →
   Accessibility and Input Monitoring. The daemon must be started from that
   granted terminal (the login flow / `auth_start.zsh` handle this).
-- **Gatekeeper blocks the app** (cask install). Right-click `Tessera.app` in
-  Finder → **Open**, and confirm. This is expected for the unsigned release.
+- **Gatekeeper blocks the app** (cask install). Go to System Settings → Privacy &
+  Security, click **Open Anyway**, then open `Tessera.app` again. This is expected for the unsigned release.
 - **A Terminal window flashes at login.** Expected on unsigned builds — that's
   the daemon launching through your granted terminal (silent login needs a
   Developer-ID-signed build).

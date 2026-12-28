@@ -146,6 +146,17 @@ public enum ParkingSpot {
         return (visibleArea(x: right) <= visibleArea(x: left) ? right : left, y)
     }
 
+    /// Whether a window is out of sight in a corner. Allows for apps that keep
+    /// a bit more of their window on screen than asked.
+    public static func isParked(_ frame: Rect, allDisplays: [Rect]) -> Bool {
+        let visible = 60.0
+        return allDisplays.allSatisfy { d in
+            let w = min(frame.x + frame.width, d.x + d.width) - max(frame.x, d.x)
+            let h = min(frame.y + frame.height, d.y + d.height) - max(frame.y, d.y)
+            return w <= 0 || h <= 0 || (w <= visible && h <= visible)
+        }
+    }
+
     /// Where a parked window comes back: its old frame, or centered when that is
     /// not on `display` (the display was replaced or changed resolution).
     public static func returnFrame(_ frame: Rect, on display: Rect) -> Rect {
